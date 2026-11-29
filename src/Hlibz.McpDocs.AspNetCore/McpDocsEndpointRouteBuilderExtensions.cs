@@ -80,7 +80,7 @@ public static class McpDocsEndpointRouteBuilderExtensions
 
             if (docs.CheckDescriptions && services.GetService<IOptions<McpServerOptions>>()?.Value is { } server)
             {
-                foreach (string w in McpDocsQuality.Warnings(server))
+                foreach (string w in McpDocsQuality.Warnings(server, docs.Include))
                 {
                     log.LogWarning("{Message}", w);
                 }

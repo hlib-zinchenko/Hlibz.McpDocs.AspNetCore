@@ -104,6 +104,7 @@ All optional. Set them in the `MapMcpDocs` callback.
 | `AuthHint` | none | How to get credentials (Markdown subset). |
 | `EnableTryIt(configure)` | off | A "Try it" button on each tool, prompt and resource that calls the MCP endpoint from the browser. See [Try it](#try-it). |
 | `GatedPrimitives` | `Show` | `[Authorize]`d tools, prompts and resources: `Show` lists them for everyone with what they require; `Hide` lists them only for viewers who pass. See [Authorization](#authorization). |
+| `Include` | everything | Which tools, prompts and resources this page lists: a test on each `IMcpServerPrimitive`. For one server mapped at several routes, one page per route. See [Several docs pages](#several-docs-pages). |
 | `ToolGroup` | `McpDocsGrouping.ByAttribute` | Sidebar group per tool; also `ByNamePrefix`, `None`, or your own function. |
 | `HtmlExport` | `true` | A download button beside the theme toggle that saves the page as one HTML file (`{pattern}/docs.html`), as the viewer sees it. See [Static page](#static-page). |
 | `InstallLinks` | `true` | "Add to VS Code" / "Add to Cursor" buttons under the connect snippets. They open the editor's own install dialog; with `AuthHeader` set they carry the placeholder token. |
@@ -286,12 +287,51 @@ The sample signs in with a demo cookie (`/demo/sign-in?roles=admin,finance`, `/d
 difference with `GatedPrimitives = Hide`, which the sample leaves commented out. Its try-it console takes a demo
 bearer token that is simply the roles it grants: type `admin` and `refund_order` succeeds.
 
+## Several docs pages
+
+The MCP SDK registers one server per app. To offer admins their own tools, map that server at a second route and
+narrow what each route offers in `ConfigureSessionOptions`, which a stateless server runs on every request. The docs
+page can't see what that callback does per request, so give each page the same test with `Include`, and its route
+as `McpEndpoint`:
+
+```csharp
+static bool IsAdmin(IMcpServerPrimitive p) => p.Metadata.OfType<AdminMcpAttribute>().Any(); // your own marker
+
+builder.Services.AddMcpServer()
+    .WithHttpTransport(o => o.ConfigureSessionOptions = (ctx, options, _) =>
+    {
+        bool admin = ctx.Request.Path.StartsWithSegments("/admin/mcp");
+        options.ToolCollection = [.. options.ToolCollection!.Where(t => IsAdmin(t) == admin)];
+        options.PromptCollection = [.. options.PromptCollection!.Where(p => IsAdmin(p) == admin)];
+        return Task.CompletedTask;
+    })
+    .WithToolsFromAssembly()
+    .WithPromptsFromAssembly();
+
+app.MapMcp("/mcp").RequireAuthorization("Members");
+app.MapMcp("/admin/mcp").RequireAuthorization("Admins");
+
+app.MapMcpDocs("/mcp-docs", d => { d.McpEndpoint = "/mcp"; d.Include = p => !IsAdmin(p); });
+app.MapMcpDocs("/admin/mcp-docs", d => { d.McpEndpoint = "/admin/mcp"; d.Include = IsAdmin; d.Title = "Acme admin"; })
+   .RequireAuthorization("Admins");
+```
+
+Each page then lists what its endpoint's `tools/list` returns (tested), and its catalog, exports, snapshot and
+description warnings cover only that part. `Include` narrows what is documented, never what an endpoint serves.
+The callback gets a copy of the options for that request; assigning narrowed collections, as above, keeps it
+correct whatever the SDK copies. Set `McpEndpoint` on every page: with several `MapMcp` routes the discovered one is
+the first, with a warning. A marker attribute on a tool class reaches each of its tools' `Metadata` (class first, then
+method), and so does one on a prompt or resource method.
+
+The warning about a gated MCP endpoint next to an open docs page looks only at the page's own endpoint, so an open
+members' page doesn't warn because the admins' route is gated.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | App stops right after starting, critical log about `McpEndpoint`; docs requests fail with the same message | The configured path matches no `MapMcp` route. | Fix the path, or remove `McpEndpoint` to use the discovered one. |
-| Warning: MCP endpoint requires authorization but the docs page doesn't | The page publishes the whole surface to anyone. | Add `.RequireAuthorization()` to `MapMcpDocs`, or accept it. |
+| Warning: MCP endpoint requires authorization but the docs page doesn't | The endpoint the page documents is gated, the page isn't: it publishes that surface to anyone. | Add `.RequireAuthorization()` to `MapMcpDocs`, or accept it. |
 | Page shows fewer tools than `tools/list` | With `GatedPrimitives = Hide`, filtering uses the browser's identity (usually a cookie), not your MCP token; or the server uses a custom `ListToolsHandler`. | Sign in in the browser, or keep the default `Show`; custom handlers aren't visible to the page. |
 | No "Try it" button | `EnableTryIt()` isn't called; the server is `Stateful` or the endpoint is an absolute URL on another origin (both logged at startup); the tool isn't read-only and `ReadOnlyOnly` is on; or it's a static export. | See [Try it](#try-it). |
 | Try it says the token is missing or invalid | The endpoint answered 401: no token, a wrong one, or one sent in the wrong header. | Paste the token (`Bearer ` is added in `Authorization`), or set `AuthHeader` to the header your server reads. |
@@ -308,7 +348,7 @@ Mostly not a "never": this is where the project stands today, and much of it may
 - **Answer a server that asks for input.** The try-it console can't fill in elicitation or sampling requests yet, and
   doesn't call `Stateful` servers. Schema-driven forms for tool arguments may come too; for now it's a JSON editor.
 - **Hide the page by environment.** Map it only where you want it; there's no `IsDevelopment()` switch yet.
-- **Show dynamic servers.** Primitives created by a custom `ListToolsHandler` or list filters aren't visible; only what's registered, filtered by `[Authorize]`. Hard to solve in general, but I may find a way.
+- **Show dynamic servers.** Primitives created by a custom `ListToolsHandler` or list filters aren't visible; only what's registered, filtered by `[Authorize]` and `Include`. Hard to solve in general, but I may find a way.
 - **Run custom HTML or script.** Toolbar items are links, `AdditionalCss` is CSS; the CSP stays strict. This one is on purpose and likely to stay.
 - **Render full CommonMark.** Markdown is a small safe subset for now; it may grow.
 - **Mark which arguments support completion.** The SDK has one `CompleteHandler`, nothing per argument, so this depends on the SDK.
@@ -354,7 +394,7 @@ dotnet test --project tests/Hlibz.McpDocs.AspNetCore.Tests
 `tests/Hlibz.McpDocs.AspNetCore.Tests` runs a real server on `TestServer`: it asserts that `catalog.json` equals what an MCP client
 gets from `tools/list`, `prompts/list`, `resources/list` and `resources/templates/list` (anonymous
 and signed in), the status codes anonymous callers get on protected docs, the CSP rules, option
-validation, `PathBase` handling, endpoint discovery and the exports.
+validation, `PathBase` handling, endpoint discovery, the exports, and one server at two routes with a page each (`IncludeTests`).
 
 `tests/Hlibz.McpDocs.AspNetCore.VisualTests` screenshots the page with Playwright (light, dark, mobile, recursive and polymorphic
 schemas) against baselines in its `Baselines/<os>/`. Font rendering differs per OS, so only
@@ -379,10 +419,10 @@ runs the tests weekly against the newest MCP SDK. Actions are pinned by commit S
 src/Hlibz.McpDocs.AspNetCore/
   McpDocsOptions.cs                          options, [McpDocsGroup], grouping strategies
   McpDocsTryItOptions.cs                     try-it console settings, when it can't run
-  McpDocsCatalog.cs                          catalog.json from McpServerOptions collections
+  McpDocsCatalog.cs                          catalog.json from McpServerOptions collections, narrowed by Include
   McpDocsAuthorization.cs                    [Authorize] evaluation, mirrors the SDK's list filters
   McpDocsEndpointRouteBuilderExtensions.cs   MapMcpDocs: page, catalog, exports, _assets/*
-  McpDocsEndpointDiscovery.cs                finds the MapMcp route, startup checks
+  McpDocsEndpointDiscovery.cs                finds the MapMcp route, startup checks for the page's own endpoint
   McpDocsExports.cs                          catalog.md, llms.txt, server.json
   McpDocsSnapshot.cs                         public catalog snapshot for tests
   McpDocsToolErrors.cs                       a tool's errors in its _meta (hlibz/errors), read for the catalog

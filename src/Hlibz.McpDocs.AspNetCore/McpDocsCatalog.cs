@@ -64,7 +64,9 @@ internal sealed class McpDocsCatalog
         IEnumerable<(Kind Template, IMcpServerPrimitive)> templates = allResources.Where(r => r.IsTemplated)
             .OrderBy(r => r.ProtocolResourceTemplate.Name, StringComparer.Ordinal).Select(r => (Kind.Template, (IMcpServerPrimitive)r));
 
+        // Include first: everything below (the gated indexes, cache keys, every export) sees only this page's part.
         _items = tools.Concat(prompts).Concat(resources).Concat(templates)
+            .Where(x => docs.Include?.Invoke(x.Item2) ?? true)
             .Select(x => new Item(x.Item1, x.Item2, McpDocsAuthorization.IsGated(x.Item2))).ToArray();
         _gated = docs.GatedPrimitives == McpDocsGatedPrimitives.Hide
             ? Enumerable.Range(0, _items.Length).Where(i => _items[i].Gated).ToArray()

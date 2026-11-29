@@ -55,9 +55,13 @@ internal static class McpDocsEndpointDiscovery
         }
 
         // A gated MCP endpoint next to an open docs page publishes the whole surface to people the server turns away.
+        // Only the endpoint this page documents counts: with one server at several routes (McpDocsOptions.Include),
+        // an open members' page isn't a leak because the admins' route is gated. An absolute URL names no route, so
+        // then any gated MapMcp route counts, as before.
+        string? documented = endpoint.StartsWith('/') ? Normalize(endpoint) : null;
         AuthorizationPolicy? fallback = services.GetService<IOptions<AuthorizationOptions>>()?.Value.FallbackPolicy;
         if (fallback is null
-            && mcp.Any(e => e.Metadata.GetMetadata<IAuthorizeData>() is not null)
+            && mcp.Any(e => (documented is null || Normalize(e.RoutePattern.RawText) == documented) && e.Metadata.GetMetadata<IAuthorizeData>() is not null)
             && !routes.Where(e => IsUnder(e, docsBasePath)).Any(e => e.Metadata.GetMetadata<IAuthorizeData>() is not null))
         {
             warnings.Add($"The MCP endpoint requires authorization but the docs page at '{docsBasePath}' does not. " +

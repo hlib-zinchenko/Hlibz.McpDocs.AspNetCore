@@ -84,12 +84,12 @@ internal static class McpDocsQuality
         _ => p.ToString() ?? "primitive",
     };
 
-    /// <summary>One line per primitive with issues, for the startup log.</summary>
-    public static IEnumerable<string> Warnings(McpServerOptions server)
+    /// <summary>One line per primitive with issues that the page lists (<see cref="McpDocsOptions.Include"/>), for the startup log.</summary>
+    public static IEnumerable<string> Warnings(McpServerOptions server, Func<IMcpServerPrimitive, bool>? include = null)
     {
         IEnumerable<IMcpServerPrimitive> all = [
             .. server.ToolCollection ?? [], .. server.PromptCollection ?? [], .. server.ResourceCollection ?? []];
-        foreach (IMcpServerPrimitive p in all)
+        foreach (IMcpServerPrimitive p in all.Where(p => include?.Invoke(p) ?? true))
         {
             List<string> issues = Check(p);
             if (issues.Count > 0)

@@ -58,6 +58,21 @@ public sealed class McpDocsOptions
     public McpDocsGatedPrimitives GatedPrimitives { get; set; } = McpDocsGatedPrimitives.Show;
 
     /// <summary>
+    /// Which tools, prompts and resources this page lists: those the test accepts. <see langword="null"/> (the
+    /// default) lists everything the server registered. The catalog, its exports, <see cref="McpDocsSnapshot"/> and
+    /// the description warnings all follow it.
+    /// </summary>
+    /// <remarks>
+    /// For one server mapped at several routes that each offer a part of it, e.g. <c>/mcp</c> for members and
+    /// <c>/admin/mcp</c> for admins, narrowed per route in <c>HttpServerTransportOptions.ConfigureSessionOptions</c>:
+    /// map one docs page per route, each with that route as <see cref="McpEndpoint"/> and the same test the route
+    /// uses, so the page lists what its endpoint's <c>tools/list</c> returns. The docs page can't see what
+    /// <c>ConfigureSessionOptions</c> does per request, so it needs the test spelled out. It narrows what is
+    /// documented, never what the MCP endpoint serves.
+    /// </remarks>
+    public Func<IMcpServerPrimitive, bool>? Include { get; set; }
+
+    /// <summary>
     /// Show each primitive's <c>_meta</c> on the page. Off by default: it is often implementation detail,
     /// and when off it is also left out of <c>catalog.json</c>.
     /// </summary>

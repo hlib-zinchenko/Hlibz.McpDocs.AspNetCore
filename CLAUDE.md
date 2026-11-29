@@ -9,7 +9,8 @@ MCP servers hosted in ASP.NET Core (`MapMcpDocs`), with an opt-in try-it console
 the MCP endpoint from the browser in the stateless `2026-07-28` shape (one POST, SSE answer). `TryItTests`
 posts that exact shape to a real endpoint, so an SDK change to the wire format fails there first. It builds `catalog.json` from what the MCP SDK
 already registered (`McpServerOptions` collections), lists `[Authorize]`d primitives with their requirements
-(`GatedPrimitives = Show`, the default) or per viewer (`Hide`), and serves the page, the catalog and
+(`GatedPrimitives = Show`, the default) or per viewer (`Hide`), narrowed first by `Include` (one page per route of a server
+mapped at several, `IncludeTests`; the catalog, exports, snapshot and description warnings all follow it), and serves the page, the catalog and
 exports (`catalog.md`, `llms.txt`, `server.json`, a self-contained `docs.html`). The README's
 Development section maps each source file to what it does; keep that map in step.
 
