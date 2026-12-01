@@ -89,7 +89,7 @@ public class IncludeTests
     private static readonly Action<McpDocsOptions> MembersDocs = d => { d.McpEndpoint = "/mcp"; d.Include = p => !IsAdmin(p); };
     private static readonly Action<McpDocsOptions> AdminDocs = d => { d.McpEndpoint = "/admin/mcp"; d.Include = IsAdmin; d.Title = "Admin"; };
 
-    private static async Task<SplitApp> StartAsync(bool gateMembers = false)
+    private static async Task<SplitApp> StartAsync(bool gateMembers = false, bool publicMembersDocs = false)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -120,7 +120,12 @@ public class IncludeTests
         }
 
         app.MapMcp("/admin/mcp").RequireAuthorization(p => p.RequireRole("admin"));
-        app.MapMcpDocs("/mcp-docs", MembersDocs);
+        IEndpointConventionBuilder membersDocs = app.MapMcpDocs("/mcp-docs", MembersDocs);
+        if (publicMembersDocs)
+        {
+            membersDocs.AllowAnonymous();
+        }
+
         app.MapMcpDocs("/admin/mcp-docs", AdminDocs).RequireAuthorization(p => p.RequireRole("admin"));
         await app.StartAsync(TestContext.Current.CancellationToken);
         return new SplitApp { App = app };
@@ -218,6 +223,14 @@ public class IncludeTests
             McpDocsOptions members = new McpDocsOptions();
             MembersDocs(members);
             Assert.Contains(McpDocsEndpointDiscovery.Resolve(app.App.Services, members, "/mcp-docs").Warnings, w => w.Contains(Leak, StringComparison.Ordinal));
+        }
+
+        // AllowAnonymous() says the page is public on purpose.
+        await using (SplitApp app = await StartAsync(gateMembers: true, publicMembersDocs: true))
+        {
+            McpDocsOptions members = new McpDocsOptions();
+            MembersDocs(members);
+            Assert.DoesNotContain(McpDocsEndpointDiscovery.Resolve(app.App.Services, members, "/mcp-docs").Warnings, w => w.Contains(Leak, StringComparison.Ordinal));
         }
     }
 

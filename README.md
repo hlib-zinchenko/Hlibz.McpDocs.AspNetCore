@@ -264,7 +264,8 @@ refuses callers who don't pass. The catalog is the same for everyone and no poli
 
 That suits the usual setup: MCP clients send a bearer token, and `/mcp-docs` is opened in a browser that has
 none. Endpoint-level auth (`app.MapMcp().RequireAuthorization()`) gates every call and hides nothing, so it
-needs nothing here.
+needs nothing here. A startup warning says the page is open while the endpoint is gated; map the page with
+`.AllowAnonymous()` to say that is intended, and the warning goes away.
 
 Only when a primitive's roles or descriptions are not for everyone who can open the page, either protect the
 page (`.RequireAuthorization()` on `MapMcpDocs`) or set `GatedPrimitives = Hide`. A viewer then only sees the
@@ -324,14 +325,14 @@ the first, with a warning. A marker attribute on a tool class reaches each of it
 method), and so does one on a prompt or resource method.
 
 The warning about a gated MCP endpoint next to an open docs page looks only at the page's own endpoint, so an open
-members' page doesn't warn because the admins' route is gated.
+members' page doesn't warn because the admins' route is gated. A page mapped with `.AllowAnonymous()` never warns.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | App stops right after starting, critical log about `McpEndpoint`; docs requests fail with the same message | The configured path matches no `MapMcp` route. | Fix the path, or remove `McpEndpoint` to use the discovered one. |
-| Warning: MCP endpoint requires authorization but the docs page doesn't | The endpoint the page documents is gated, the page isn't: it publishes that surface to anyone. | Add `.RequireAuthorization()` to `MapMcpDocs`, or accept it. |
+| Warning: MCP endpoint requires authorization but the docs page doesn't | The endpoint the page documents is gated, the page isn't: it publishes that surface to anyone. | Add `.RequireAuthorization()` to `MapMcpDocs`, or `.AllowAnonymous()` when the page is public on purpose. |
 | Page shows fewer tools than `tools/list` | With `GatedPrimitives = Hide`, filtering uses the browser's identity (usually a cookie), not your MCP token; or the server uses a custom `ListToolsHandler`. | Sign in in the browser, or keep the default `Show`; custom handlers aren't visible to the page. |
 | No "Try it" button | `EnableTryIt()` isn't called; the server is `Stateful` or the endpoint is an absolute URL on another origin (both logged at startup); the tool isn't read-only and `ReadOnlyOnly` is on; or it's a static export. | See [Try it](#try-it). |
 | Try it says the token is missing or invalid | The endpoint answered 401: no token, a wrong one, or one sent in the wrong header. | Paste the token (`Bearer ` is added in `Authorization`), or set `AuthHeader` to the header your server reads. |
