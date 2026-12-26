@@ -59,7 +59,7 @@ dotnet add package Hlibz.McpDocs.AspNetCore
 With central package management, set the version in `Directory.Packages.props`:
 
 ```xml
-<PackageVersion Include="Hlibz.McpDocs.AspNetCore" Version="0.2.0" />
+<PackageVersion Include="Hlibz.McpDocs.AspNetCore" Version="0.3.1" />
 ```
 
 ## Quick start
@@ -108,7 +108,7 @@ All optional. Set them in the `MapMcpDocs` callback.
 | `ToolGroup` | `McpDocsGrouping.ByAttribute` | Sidebar group per tool; also `ByNamePrefix`, `None`, or your own function. |
 | `HtmlExport` | `true` | A download button beside the theme toggle that saves the page as one HTML file (`{pattern}/docs.html`), as the viewer sees it. See [Static page](#static-page). |
 | `InstallLinks` | `true` | "Add to VS Code" / "Add to Cursor" buttons under the connect snippets. They open the editor's own install dialog; with `AuthHeader` set they carry the placeholder token. |
-| `RegistryName` | none | Reverse-DNS name (`io.github.acme/orders`); when set, `server.json` for the MCP Registry is served at `{pattern}/server.json` (one `streamable-http` remote, plus the auth header if configured). |
+| `RegistryName` | none | Reverse-DNS name (`io.github.acme/orders`); when set, `server.json` for the MCP Registry is served at `{pattern}/server.json` (one `streamable-http` remote, plus the auth header if configured). The registry takes plain text of at most 100 characters as description, so a longer `Description` is cut at a sentence or word. |
 | `ShowMeta` | `false` | Show each primitive's `_meta`; when off it is also left out of `catalog.json`. |
 | `CheckDescriptions` | `true` | Flag missing descriptions and annotations on the page and as startup warnings. |
 | `DefaultColorMode` | `System` | Colour mode for first-time viewers (`System`, `Light`, `Dark`). The toggle then cycles follow system → the opposite look → the system's look, and remembers the viewer's pick. |
@@ -200,8 +200,8 @@ The sample has the switch above: `dotnet run --project samples/Sample.McpServer 
 ## Try it
 
 `o.EnableTryIt()` adds a **Try it** button beside each primitive's request sample. It opens a panel with the
-arguments prefilled from the schema (a JSON editor for tools, a field per argument for prompts and per variable
-for resource templates), a token field, and Send. The answer shows as a tool's content blocks (text, JSON
+required arguments and defaults prefilled from the schema (a JSON editor for tools, which names the optional
+arguments it left out; a field per argument for prompts and per variable for resource templates), a token field, and Send. The answer shows as a tool's content blocks (text, JSON
 folded like the samples, images) and `structuredContent`, the messages a prompt expands to, or a resource's
 contents, with the raw response one click away. The request it sends is shown too, and copies as `curl`.
 
@@ -351,7 +351,7 @@ Mostly not a "never": this is where the project stands today, and much of it may
 - **Hide the page by environment.** Map it only where you want it; there's no `IsDevelopment()` switch yet.
 - **Show dynamic servers.** Primitives created by a custom `ListToolsHandler` or list filters aren't visible; only what's registered, filtered by `[Authorize]` and `Include`. Hard to solve in general, but I may find a way.
 - **Run custom HTML or script.** Toolbar items are links, `AdditionalCss` is CSS; the CSP stays strict. This one is on purpose and likely to stay.
-- **Render full CommonMark.** Markdown is a small safe subset for now; it may grow.
+- **Render full CommonMark.** Markdown is a small safe subset for now: paragraphs, headings, bullet and numbered lists, fenced code, bold, italic, code and `https:` links. No tables, images or HTML; it may grow.
 - **Mark which arguments support completion.** The SDK has one `CompleteHandler`, nothing per argument, so this depends on the SDK.
 
 ## Testing your contract
@@ -372,7 +372,7 @@ nothing. Pass `includePresentation: true` for the whole catalog the page is buil
 - Targets `net10.0` and `net11.0`. CI builds and tests on both runtimes.
 - Built against `ModelContextProtocol.AspNetCore` 2.4.0 and accepts any 2.x. Authorization mirrors that
   version's `AddAuthorizationFilters()`; a test compares what the page shows each viewer under
-  `GatedPrimitives = Hide` with what the server lists them, and a weekly CI job runs it against the newest stable SDK. 3.0 and later are outside
+  `GatedPrimitives = Hide` with what the server lists them, and weekly CI jobs run it against the newest stable SDK and against 2.4.0. 3.0 and later are outside
   the range until they've been checked.
 - `IsAotCompatible`: endpoints are `RequestDelegate`s, and the library builds with no trim warnings.
 - Connect snippets follow the clients' current documentation (VS Code and Cursor install links, Goose
@@ -414,7 +414,7 @@ package with [`check-package.sh`](https://github.com/hlib-zinchenko/Hlibz.McpDoc
 in the nuspec, and the page assets embedded in the assembly. Pushing a `v*.*.*` tag runs
 [`release.yml`](https://github.com/hlib-zinchenko/Hlibz.McpDocs.AspNetCore/blob/main/.github/workflows/release.yml), which runs the same checks and publishes to
 NuGet with trusted publishing; the version comes from the tag. [`sdk-latest.yml`](https://github.com/hlib-zinchenko/Hlibz.McpDocs.AspNetCore/blob/main/.github/workflows/sdk-latest.yml)
-runs the tests weekly against the newest MCP SDK. Actions are pinned by commit SHA; Dependabot keeps them current.
+runs the tests weekly against the newest MCP SDK and the oldest one the package accepts. Actions are pinned by commit SHA; Dependabot keeps them current.
 
 ```
 src/Hlibz.McpDocs.AspNetCore/

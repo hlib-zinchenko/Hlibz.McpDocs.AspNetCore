@@ -27,6 +27,8 @@
   color-scheme: light;
 }
 
+[hidden] { display: none !important; } /* also where a rule below sets display, as on .nav-item */
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #131417; --sidebar: #18191d; --surface: #1d1f24; --text: #e7e8eb; --muted: #9a9ca6; --faint: #8b8e99;
@@ -125,7 +127,10 @@ h3.group { font-size: 20px; margin: 0; }
 .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: 13px; margin-bottom: 18px; }
 .meta b { color: var(--text); font-weight: 600; }
 .md p { margin: 0 0 .8em; } .md p:last-child { margin-bottom: 0; }
-.md ul { margin: 0 0 .8em; padding-left: 1.2em; }
+.md ul, .md ol { margin: 0 0 .8em; padding-left: 1.2em; } .md ol { padding-left: 1.6em; }
+.md li > ul, .md li > ol { margin-bottom: 0; } .md > :last-child { margin-bottom: 0; }
+.md .md-h { font-weight: 600; margin: 1.1em 0 .4em; } .md > .md-h:first-child { margin-top: 0; }
+.md pre { margin: 0 0 .8em; padding: 10px 12px; overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font-size: 12.5px; }
 .callout { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 18px 0; font-size: 14px; }
 .callout .lbl { display: block; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
 

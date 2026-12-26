@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Hlibz.McpDocs.AspNetCore;
 
@@ -9,8 +10,9 @@ namespace Hlibz.McpDocs.AspNetCore;
 /// <c>server.json</c> for the MCP Registry. All three read the catalog JSON, so they can't list anything
 /// <c>catalog.json</c> doesn't.
 /// </summary>
-internal static class McpDocsExports
+internal static partial class McpDocsExports
 {
+    // DocsPath: where the files are served after PathBase, without a trailing slash ("" at the root).
     public sealed record Source(JsonNode Catalog, string ETag, string Origin, string PathBase, string DocsPath);
 
     private static string Title(JsonNode c) => (string?)c["docs"]?["title"] ?? (string?)c["server"]?["name"] ?? "MCP server";
@@ -21,7 +23,7 @@ internal static class McpDocsExports
         return e.StartsWith('/') ? s.Origin + e : e;
     }
 
-    private static string DocsUrl(Source s, string file) => s.Origin + s.PathBase + s.DocsPath.TrimEnd('/') + "/" + file;
+    private static string DocsUrl(Source s, string file) => s.Origin + s.PathBase + s.DocsPath + "/" + file;
 
     // ---- catalog.md ----
 
@@ -219,6 +221,10 @@ internal static class McpDocsExports
         {
             flags.Add("destructive");
         }
+        else if ((bool?)o["readOnlyHint"] != true)
+        {
+            flags.Add("modifies data");
+        }
 
         if ((bool?)o["idempotentHint"] == true)
         {
@@ -256,10 +262,8 @@ internal static class McpDocsExports
             parts.Add("custom requirements");
         }
 
-        if (parts.Count > 0)
-        {
-            sb.Append("\nRequires: ").Append(string.Join("; ", parts)).Append('\n');
-        }
+        // A plain [Authorize] names nothing, and still turns anonymous callers away.
+        sb.Append("\nRequires: ").Append(parts.Count > 0 ? string.Join("; ", parts) : "a signed-in user").Append('\n');
     }
 
     private const int MaxNesting = 6;
@@ -577,7 +581,7 @@ internal static class McpDocsExports
 
         if (o["enum"] is JsonArray e)
         {
-            return "enum(" + string.Join(", ", e.Select(x => x?.ToJsonString())) + ")";
+            return "enum(" + string.Join(", ", e.Where(x => !Forbids(o["not"], x)).Select(x => x?.ToJsonString())) + ")";
         }
 
         foreach (string? key in new[] { "anyOf", "oneOf" })
@@ -606,6 +610,13 @@ internal static class McpDocsExports
 
         return t ?? (o["properties"] is JsonObject ? "object" : "any");
     }
+
+    /// <summary>Whether <c>not: { enum: […] }</c> or <c>not: { const: … }</c> rules <paramref name="value"/> out.</summary>
+    private static bool Forbids(JsonNode? not, JsonNode? value) =>
+        not is JsonObject n
+        && (n["enum"] is JsonArray values
+            ? values.Any(x => JsonNode.DeepEquals(x, value))
+            : n.TryGetPropertyValue("const", out JsonNode? constant) && JsonNode.DeepEquals(constant, value));
 
     private static string Cell(string? text) =>
         (text ?? "").Replace("|", "\\|").Replace("\r", "").Replace("\n", " ").Trim();
@@ -661,6 +672,43 @@ internal static class McpDocsExports
 
     // ---- server.json ----
 
+    private const int MaxRegistryDescription = 100; // server.schema.json: description.maxLength
+
+    [GeneratedRegex(@"\[([^\]]+)\]\([^)\s]+\)")]
+    private static partial Regex MarkdownLink();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
+
+    /// <summary>
+    /// The description as the registry takes it: plain text of at most 100 characters. A longer one keeps the
+    /// sentences that fit, or is cut at a word.
+    /// </summary>
+    internal static string RegistryDescription(string markdown)
+    {
+        string text = MarkdownLink().Replace(markdown, "$1").Replace("**", "").Replace("`", "");
+        text = Whitespace().Replace(text, " ").Trim();
+        if (text.Length <= MaxRegistryDescription)
+        {
+            return text;
+        }
+
+        int sentence = text.LastIndexOf(". ", MaxRegistryDescription - 1, StringComparison.Ordinal);
+        if (sentence > 0)
+        {
+            return text[..(sentence + 1)];
+        }
+
+        int word = text.LastIndexOf(' ', MaxRegistryDescription - 1);
+        int end = word > 0 ? word : MaxRegistryDescription - 1;
+        if (char.IsHighSurrogate(text[end - 1]))
+        {
+            end--;
+        }
+
+        return text[..end].TrimEnd(' ', ',', ';', ':', '.') + "…";
+    }
+
     public static string ServerJson(Source s, string registryName)
     {
         JsonNode c = s.Catalog;
@@ -670,7 +718,8 @@ internal static class McpDocsExports
             JsonObject h = new JsonObject { ["name"] = header };
             if ((string?)c["docs"]?["authPlaceholder"] is { } placeholder)
             {
-                h["value"] = placeholder;
+                // Not "value": the registry's clients send that as it is and don't ask the user for theirs.
+                h["placeholder"] = placeholder;
             }
 
             h["isSecret"] = true;
@@ -687,7 +736,7 @@ internal static class McpDocsExports
         {
             ["$schema"] = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
             ["name"] = registryName,
-            ["description"] = Summary(c) ?? Title(c),
+            ["description"] = RegistryDescription(string.IsNullOrWhiteSpace(Summary(c)) ? Title(c) : Summary(c)!),
             ["version"] = (string?)c["server"]?["version"] ?? "0.0.0",
             ["remotes"] = new JsonArray(remote),
         };

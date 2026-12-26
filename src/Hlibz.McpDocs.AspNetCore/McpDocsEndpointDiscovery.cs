@@ -87,8 +87,11 @@ internal static class McpDocsEndpointDiscovery
         return new(endpoint, errors, warnings);
     }
 
-    private static bool IsUnder(RouteEndpoint e, string basePath) =>
-        Normalize(e.RoutePattern.RawText).StartsWith(basePath, StringComparison.OrdinalIgnoreCase);
+    private static bool IsUnder(RouteEndpoint e, string basePath)
+    {
+        string path = Normalize(e.RoutePattern.RawText), root = Normalize(basePath);
+        return path == root || path.StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal);
+    }
 
     private static string Normalize(string? path)
     {

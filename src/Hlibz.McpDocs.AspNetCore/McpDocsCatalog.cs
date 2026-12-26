@@ -37,6 +37,8 @@ internal sealed class McpDocsCatalog
     private const int MaxCachedVariants = 64;
 
     private readonly McpServerOptions _server;
+    private readonly Implementation? _info;
+    private readonly IMcpServerPrimitive[] _registered; // everything the server had when this was built, before Include
     private readonly McpDocsOptions _docs;
     private readonly string? _endpoint;
     private readonly string _pathBase;
@@ -46,19 +48,24 @@ internal sealed class McpDocsCatalog
     private readonly ConcurrentDictionary<string, Result> _results = new(StringComparer.Ordinal);
 
     // tryItUnavailable: why the try-it console can't run against this server, if it can't (McpDocsTryItOptions.Unavailable).
-    public McpDocsCatalog(McpServerOptions server, McpDocsOptions docs, string? resolvedEndpoint, string pathBase = "", string? tryItUnavailable = null)
+    // info: the server's name and version when McpServerOptions.ServerInfo has none. The served page passes what the SDK
+    // tells clients then (the entry assembly's); a snapshot passes nothing, since in a test that is the test runner's.
+    public McpDocsCatalog(McpServerOptions server, McpDocsOptions docs, string? resolvedEndpoint, string pathBase = "", string? tryItUnavailable = null,
+        Implementation? info = null)
     {
+        _info = server.ServerInfo ?? info;
+        _registered = Registered(server).ToArray();
         _pathBase = pathBase;
         _tryItUnavailable = tryItUnavailable;
         _server = server;
         _docs = docs;
         _endpoint = resolvedEndpoint;
 
-        IEnumerable<(Kind Tool, IMcpServerPrimitive)> tools = server.ToolCollection?.OrderBy(t => t.ProtocolTool.Name, StringComparer.Ordinal)
-            .Select(t => (Kind.Tool, (IMcpServerPrimitive)t)) ?? [];
-        IEnumerable<(Kind Prompt, IMcpServerPrimitive)> prompts = server.PromptCollection?.OrderBy(p => p.ProtocolPrompt.Name, StringComparer.Ordinal)
-            .Select(p => (Kind.Prompt, (IMcpServerPrimitive)p)) ?? [];
-        List<McpServerResource> allResources = server.ResourceCollection?.ToList() ?? [];
+        IEnumerable<(Kind Tool, IMcpServerPrimitive)> tools = _registered.OfType<McpServerTool>().OrderBy(t => t.ProtocolTool.Name, StringComparer.Ordinal)
+            .Select(t => (Kind.Tool, (IMcpServerPrimitive)t));
+        IEnumerable<(Kind Prompt, IMcpServerPrimitive)> prompts = _registered.OfType<McpServerPrompt>().OrderBy(p => p.ProtocolPrompt.Name, StringComparer.Ordinal)
+            .Select(p => (Kind.Prompt, (IMcpServerPrimitive)p));
+        List<McpServerResource> allResources = _registered.OfType<McpServerResource>().ToList();
         IEnumerable<(Kind Resource, IMcpServerPrimitive)> resources = allResources.Where(r => !r.IsTemplated && r.ProtocolResource is not null)
             .OrderBy(r => r.ProtocolResource!.Name, StringComparer.Ordinal).Select(r => (Kind.Resource, (IMcpServerPrimitive)r));
         IEnumerable<(Kind Template, IMcpServerPrimitive)> templates = allResources.Where(r => r.IsTemplated)
@@ -72,6 +79,12 @@ internal sealed class McpDocsCatalog
             ? Enumerable.Range(0, _items.Length).Where(i => _items[i].Gated).ToArray()
             : [];
     }
+
+    /// <summary>Whether the server still has exactly the primitives this was built from; they can change while it runs.</summary>
+    public bool IsCurrent() => Registered(_server).SequenceEqual(_registered, ReferenceEqualityComparer.Instance);
+
+    private static IEnumerable<IMcpServerPrimitive> Registered(McpServerOptions server) =>
+        [.. server.ToolCollection ?? [], .. server.PromptCollection ?? [], .. server.ResourceCollection ?? []];
 
     public async ValueTask<Result> GetAsync(HttpContext ctx)
     {
@@ -118,7 +131,7 @@ internal sealed class McpDocsCatalog
         JsonTypeInfo<ResourceTemplate> templateInfo = (JsonTypeInfo<ResourceTemplate>)json.GetTypeInfo(typeof(ResourceTemplate));
         JsonTypeInfo<Implementation> implInfo = (JsonTypeInfo<Implementation>)json.GetTypeInfo(typeof(Implementation));
 
-        Implementation? info = _server.ServerInfo;
+        Implementation? info = _info;
         string serverName = info?.Name ?? "mcp-server";
 
         using MemoryStream ms = new MemoryStream();

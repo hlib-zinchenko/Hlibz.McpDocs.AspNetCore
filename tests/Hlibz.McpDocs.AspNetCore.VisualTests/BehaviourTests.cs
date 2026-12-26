@@ -36,7 +36,7 @@ public class BehaviourTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         _app = await VisualApp.StartAsync(
-            server: s => s.WithTools([Hostile_tool(), AllOf_tool(), Failing_tool()]).WithTools<RecursiveTools>(),
+            server: s => s.WithTools([Hostile_tool(), AllOf_tool(), Failing_tool(), .. Order_tools()]).WithTools<RecursiveTools>(),
             docs: o => { o.AuthHeader = "Authorization"; o.AuthHint = Hostile; o.ShowMeta = true; });
         _pw = await Playwright.CreateAsync();
         _browser = await _pw.Chromium.LaunchAsync();
@@ -75,6 +75,45 @@ public class BehaviourTests : IAsyncLifetime
             }
             """).RootElement.Clone();
         return tool;
+    }
+
+    private const string Blocks = """
+        First line,
+        wrapped.
+
+        ## C# notes
+        - one
+          goes on
+        - two
+          1. nested
+
+        3. third
+        4. fourth
+
+        ```json
+        { "tag": "<b>" }
+        ```
+        """;
+
+    // "create_order" is not the first match for its own name, and its optional arguments exclude each other.
+    private static McpServerTool[] Order_tools()
+    {
+        McpServerTool create = McpServerTool.Create(() => "ok", new() { Name = "create_order", Description = Blocks });
+        create.ProtocolTool.InputSchema = JsonDocument.Parse("""
+            {
+              "type": "object",
+              "properties": {
+                "sku": { "type": "string" },
+                "mode": { "type": "string", "enum": ["None", "Fast", "Slow"], "not": { "enum": ["None"] } },
+                "customer_id": { "type": ["string", "null"], "default": null },
+                "email": { "type": "string" },
+                "tags": { "type": "array", "items": {} },
+                "limit": { "type": "integer", "default": 20 }
+              },
+              "required": ["sku", "mode", "tags"]
+            }
+            """).RootElement.Clone();
+        return [McpServerTool.Create(() => "ok", new() { Name = "cancel", Description = "Undoes create_order." }), create];
     }
 
     // Errors in _meta (McpDocsToolErrors), next to other metadata.
@@ -170,7 +209,73 @@ public class BehaviourTests : IAsyncLifetime
         Assert.Equal(["↻ recursive: Item"], await Eval<string[]>(page, In("tool/restock", ".chip.recursive") + ".map(e => e.textContent)"));
         string request = await Eval<string>(page, In("tool/restock", ".r pre") + "[0].textContent");
         Assert.Contains("\"sku\": \"string\"", request);
-        Assert.Contains("\"quantity\": 0", request);
+        Assert.DoesNotContain("quantity", request); // optional
+    }
+
+    [Fact]
+    public async Task Search_shows_only_the_matches_and_Enter_opens_the_closest_name()
+    {
+        IPage page = await Open("");
+        async Task<string[]> Visible(string query)
+        {
+            await page.FillAsync(".search input", query);
+            // What a reader sees, not the hidden attribute: a display rule can win over that.
+            return await Eval<string[]>(page, "[...document.querySelectorAll('.nav-item')].filter(a => a.offsetParent).map(a => a.querySelector('.nm').textContent)");
+        }
+
+        Assert.Equal(["cancel", "create_order"], await Visible("create_order"));
+        await page.PressAsync(".search input", "Enter");
+        Assert.EndsWith("#tool/create_order", page.Url);
+
+        Assert.Equal(["create_order"], await Visible("order customer_id")); // words in any order, parameters too
+        Assert.Equal(["cancel", "create_order"], await Visible("Create Order"));
+        Assert.Empty(await Visible("zzz"));
+        Assert.True(await page.IsVisibleAsync(".nav-empty"));
+        Assert.True((await Visible("")).Length > 5);
+    }
+
+    [Fact]
+    public async Task The_request_sample_sends_required_arguments_and_defaults_only()
+    {
+        IPage page = await Open("#tool/create_order");
+        // Without the "4 keys" pills, which show only on folded nodes.
+        string request = await Eval<string>(page, "(p => { p.querySelectorAll('.j-sum').forEach(s => s.remove()); return p.textContent; })("
+            + In("tool/create_order", ".r pre") + "[0].cloneNode(true))");
+        using JsonDocument json = JsonDocument.Parse(request);
+        Assert.Equal("""{"sku":"string","mode":"Fast","tags":[],"limit":20}""",
+            JsonSerializer.Serialize(json.RootElement.GetProperty("params").GetProperty("arguments")));
+        Assert.Contains("one of \"Fast\", \"Slow\"", await Eval<string[]>(page, In("tool/create_order", ".chip") + ".map(e => e.textContent)"));
+    }
+
+    [Fact]
+    public async Task The_request_sample_keeps_a_polymorphic_type_discriminator()
+    {
+        IPage page = await Open("#tool/apply_discount");
+        // The schema has "kind" as a const and doesn't list it as required.
+        Assert.Contains("\"kind\": \"percent\"", await Eval<string>(page, In("tool/apply_discount", ".r pre") + "[0].textContent"));
+    }
+
+    [Fact]
+    public async Task Markdown_blocks_render_as_written()
+    {
+        IPage page = await Open("#tool/create_order");
+        string html = await Eval<string>(page, In("tool/create_order", ".l > .md") + "[0].innerHTML");
+        Assert.Equal("<p>First line, wrapped.</p><p class=\"md-h\">C# notes</p>"
+            + "<ul><li>one goes on</li><li>two<ol><li>nested</li></ol></li></ul>"
+            + "<ol start=\"3\"><li>third</li><li>fourth</li></ol>"
+            + "<pre><code>{ \"tag\": \"&lt;b&gt;\" }</code></pre>", html);
+    }
+
+    [Fact]
+    public async Task Field_toggles_tell_assistive_technology_their_state()
+    {
+        IPage page = await Open("#tool/save_tree");
+        ILocator toggle = page.Locator("[id='tool/save_tree'] .toggle").First;
+        Assert.Equal("true", await toggle.GetAttributeAsync("aria-expanded"));
+        await toggle.ClickAsync();
+        Assert.Equal("false", await toggle.GetAttributeAsync("aria-expanded"));
+        // Every toggle says what its row shows, the ones that start closed too.
+        Assert.True(await Eval<bool>(page, "[...document.querySelectorAll('.toggle')].every(t => t.getAttribute('aria-expanded') === String(!t.parentNode.classList.contains('collapsed')))"));
     }
 
     [Fact]
