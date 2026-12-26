@@ -21,15 +21,15 @@ app.MapMcpDocs("/mcp-docs");   // that's the whole zero-config path
 
 - **Every tool, prompt, resource and template**, with parameter and result trees (recursive, `anyOf`,
   maps and enums included), annotation badges, and an example request and response you can fold.
-- **Connect snippets** for Claude Code, Claude Desktop, VS Code, Cursor and Goose, with
+- **Connect snippets** for Claude Code, Claude Desktop, Codex, VS Code, Visual Studio, Cursor and Goose, with
   one-click "Add to VS Code" and "Add to Cursor" buttons.
 - **Documents everything, like OpenAPI docs.** `[Authorize]`d primitives are listed with a lock badge naming the
   roles and policies they need; the endpoint still refuses callers without them. Or filter them per viewer.
 - **Try it** (opt-in): call a tool, get a prompt or read a resource from the page with a bearer token, and see
   the content blocks, messages or contents that come back. See [Try it](#try-it).
-- **Exports for agents:** `catalog.json`, `catalog.md`, `llms.txt`, and a `server.json` for the MCP Registry.
+- **Exports for agents:** `catalog.json`, `catalog.md`, `llms.txt`, a Markdown file per tool, prompt and resource (with a "Copy as Markdown" button), and a `server.json` for the MCP Registry.
 - **A static page too:** the same page as one HTML file, for GitHub Pages, readers who can't reach the app, or a stdio server.
-- **Checks your descriptions.** Missing descriptions and annotations are flagged on the page and logged at startup.
+- **Checks your descriptions.** Missing descriptions and annotations are logged at startup and, in Development or where you choose, flagged on the page.
 - **Strict by default:** no inline script or style, a CSP that an existing one of yours always wins over.
 - Dark and light themes, accent colour, print styles, keyboard navigation.
 
@@ -59,7 +59,7 @@ dotnet add package Hlibz.McpDocs.AspNetCore
 With central package management, set the version in `Directory.Packages.props`:
 
 ```xml
-<PackageVersion Include="Hlibz.McpDocs.AspNetCore" Version="0.3.1" />
+<PackageVersion Include="Hlibz.McpDocs.AspNetCore" Version="0.4.0" />
 ```
 
 ## Quick start
@@ -107,10 +107,11 @@ All optional. Set them in the `MapMcpDocs` callback.
 | `Include` | everything | Which tools, prompts and resources this page lists: a test on each `IMcpServerPrimitive`. For one server mapped at several routes, one page per route. See [Several docs pages](#several-docs-pages). |
 | `ToolGroup` | `McpDocsGrouping.ByAttribute` | Sidebar group per tool; also `ByNamePrefix`, `None`, or your own function. |
 | `HtmlExport` | `true` | A download button beside the theme toggle that saves the page as one HTML file (`{pattern}/docs.html`), as the viewer sees it. See [Static page](#static-page). |
-| `InstallLinks` | `true` | "Add to VS Code" / "Add to Cursor" buttons under the connect snippets. They open the editor's own install dialog; with `AuthHeader` set they carry the placeholder token. |
+| `InstallLinks` | `true` | "Add to VS Code" / "Add to Cursor" buttons under the connect snippets. They open the editor's own install dialog; with `AuthHeader` set, VS Code asks for the token and Cursor gets the placeholder. |
 | `RegistryName` | none | Reverse-DNS name (`io.github.acme/orders`); when set, `server.json` for the MCP Registry is served at `{pattern}/server.json` (one `streamable-http` remote, plus the auth header if configured). The registry takes plain text of at most 100 characters as description, so a longer `Description` is cut at a sentence or word. |
 | `ShowMeta` | `false` | Show each primitive's `_meta`; when off it is also left out of `catalog.json`. |
-| `CheckDescriptions` | `true` | Flag missing descriptions and annotations on the page and as startup warnings. |
+| `CheckDescriptions` | `true` | Flag missing descriptions and annotations: startup warnings, and on the page where `ShowDescriptionWarnings` says so. |
+| `ShowDescriptionWarnings` | Development only | Whether the page shows those warnings. They are for the server's authors, so by default readers outside Development don't get them (nor does `catalog.json`). To see them on staging and not in production: `o.ShowDescriptionWarnings = !app.Environment.IsProduction()`. A page made with `CreateHtmlAsync` has them only when this is `true`. |
 | `DefaultColorMode` | `System` | Colour mode for first-time viewers (`System`, `Light`, `Dark`). The toggle then cycles follow system → the opposite look → the system's look, and remembers the viewer's pick. |
 | `PrimaryColor` | built-in | Accent colour: hex, `rgb()`, `hsl()` or a name. Validated at startup. |
 | `DarkModePrimaryColor` | `PrimaryColor`, lightened | Accent colour in dark mode and on the code panel. Set it if your brand colour is near-black. |
@@ -125,11 +126,14 @@ All optional. Set them in the `MapMcpDocs` callback.
 Next to `catalog.json`, the same catalog is rendered as:
 
 - `catalog.md`: every tool, prompt and resource as Markdown, with parameter tables, annotations and required roles.
-- `llms.txt`: a short index in the [llms.txt](https://llmstxt.org) shape that links to `catalog.md`. It lives under
+- `tools/{name}.md`, `prompts/{name}.md`, `resources/{name}.md` and `resource-templates/{name}.md`: the same, one
+  primitive per file. The whole of `catalog.md` can be more than a model should read; this is the one tool it needs.
+  The page's "Copy as Markdown" button copies it.
+- `llms.txt`: a short index in the [llms.txt](https://llmstxt.org) shape that links to `catalog.md` and to each of those files. It lives under
   the docs path (`/mcp-docs/llms.txt`), not at the site root; serve it from the root yourself if you want that.
 - `server.json`: for the MCP Registry, only when `RegistryName` is set.
 
-All three sit in the route group, so `.RequireAuthorization()` covers them and `[Authorize]` filtering applies.
+They all sit in the route group, so `.RequireAuthorization()` covers them and `[Authorize]` filtering applies.
 No `.well-known` server card: the proposal is still a draft and its path and shape differ between drafts.
 
 ## Tool errors
@@ -193,7 +197,7 @@ app.MapMcpDocs("/mcp-docs", ConfigureDocs);
 - **Stable.** The same server and options give the same bytes, so a checked-in copy changes only when they do.
 - **Still strict.** A `<meta>` CSP allows the inline script and styles by their hashes, and nothing else.
 - **Links.** Use absolute URLs for toolbar items; a favicon path into the app is dropped in favour of the server
-  icon. `catalog.md`, `llms.txt` and `server.json` aren't part of the file.
+  icon. `catalog.md`, the file per primitive, `llms.txt` and `server.json` aren't part of the file.
 
 The sample has the switch above: `dotnet run --project samples/Sample.McpServer -- --export-html site/index.html`.
 
@@ -203,7 +207,8 @@ The sample has the switch above: `dotnet run --project samples/Sample.McpServer 
 required arguments and defaults prefilled from the schema (a JSON editor for tools, which names the optional
 arguments it left out; a field per argument for prompts and per variable for resource templates), a token field, and Send. The answer shows as a tool's content blocks (text, JSON
 folded like the samples, images) and `structuredContent`, the messages a prompt expands to, or a resource's
-contents, with the raw response one click away. The request it sends is shown too, and copies as `curl`.
+contents, with the raw response one click away. The request it sends is shown too, and copies as `curl`. Cancel stops waiting for a slow
+call and closes the connection, which the SDK passes on to the tool as its `CancellationToken`.
 
 ```csharp
 app.MapMcpDocs("/mcp-docs", o =>
@@ -333,7 +338,7 @@ members' page doesn't warn because the admins' route is gated. A page mapped wit
 |---|---|---|
 | App stops right after starting, critical log about `McpEndpoint`; docs requests fail with the same message | The configured path matches no `MapMcp` route. | Fix the path, or remove `McpEndpoint` to use the discovered one. |
 | Warning: MCP endpoint requires authorization but the docs page doesn't | The endpoint the page documents is gated, the page isn't: it publishes that surface to anyone. | Add `.RequireAuthorization()` to `MapMcpDocs`, or `.AllowAnonymous()` when the page is public on purpose. |
-| Page shows fewer tools than `tools/list` | With `GatedPrimitives = Hide`, filtering uses the browser's identity (usually a cookie), not your MCP token; or the server uses a custom `ListToolsHandler`. | Sign in in the browser, or keep the default `Show`; custom handlers aren't visible to the page. |
+| Page shows fewer tools than `tools/list` | With `GatedPrimitives = Hide`, filtering uses the browser's identity (usually a cookie), not your MCP token; or the server uses a custom `ListToolsHandler`. | Sign in in the browser, or keep the default `Show`; custom handlers aren't visible to the page, which says so and logs a warning at startup. |
 | No "Try it" button | `EnableTryIt()` isn't called; the server is `Stateful` or the endpoint is an absolute URL on another origin (both logged at startup); the tool isn't read-only and `ReadOnlyOnly` is on; or it's a static export. | See [Try it](#try-it). |
 | Try it says the token is missing or invalid | The endpoint answered 401: no token, a wrong one, or one sent in the wrong header. | Paste the token (`Bearer ` is added in `Authorization`), or set `AuthHeader` to the header your server reads. |
 | Connect snippets show the wrong URL behind a proxy | `PathBase` or host differs from what the browser sees. | Set `McpEndpoint` to the public URL. |
@@ -349,7 +354,7 @@ Mostly not a "never": this is where the project stands today, and much of it may
 - **Answer a server that asks for input.** The try-it console can't fill in elicitation or sampling requests yet, and
   doesn't call `Stateful` servers. Schema-driven forms for tool arguments may come too; for now it's a JSON editor.
 - **Hide the page by environment.** Map it only where you want it; there's no `IsDevelopment()` switch yet.
-- **Show dynamic servers.** Primitives created by a custom `ListToolsHandler` or list filters aren't visible; only what's registered, filtered by `[Authorize]` and `Include`. Hard to solve in general, but I may find a way.
+- **Show dynamic servers.** Primitives created by a custom `ListToolsHandler` or list filters aren't visible; only what's registered, filtered by `[Authorize]` and `Include`. With a handler, the page and the exports say they may be incomplete. Hard to solve in general, but I may find a way.
 - **Run custom HTML or script.** Toolbar items are links, `AdditionalCss` is CSS; the CSP stays strict. This one is on purpose and likely to stay.
 - **Render full CommonMark.** Markdown is a small safe subset for now: paragraphs, headings, bullet and numbered lists, fenced code, bold, italic, code and `https:` links. No tables, images or HTML; it may grow.
 - **Mark which arguments support completion.** The SDK has one `CompleteHandler`, nothing per argument, so this depends on the SDK.
@@ -375,8 +380,9 @@ nothing. Pass `includePresentation: true` for the whole catalog the page is buil
   `GatedPrimitives = Hide` with what the server lists them, and weekly CI jobs run it against the newest stable SDK and against 2.4.0. 3.0 and later are outside
   the range until they've been checked.
 - `IsAotCompatible`: endpoints are `RequestDelegate`s, and the library builds with no trim warnings.
-- Connect snippets follow the clients' current documentation (VS Code and Cursor install links, Goose
-  `config.yaml`). If one stops working after a client update, please open an issue.
+- Connect snippets follow the clients' current documentation (VS Code and Cursor install links, Codex and Goose
+  configuration, Visual Studio's `.mcp.json`). They keep the token out of the file where the client can: VS Code asks
+  for it, Codex reads an environment variable. If one stops working after a client update, please open an issue.
 
 ## Versioning
 
@@ -424,7 +430,7 @@ src/Hlibz.McpDocs.AspNetCore/
   McpDocsAuthorization.cs                    [Authorize] evaluation, mirrors the SDK's list filters
   McpDocsEndpointRouteBuilderExtensions.cs   MapMcpDocs: page, catalog, exports, _assets/*
   McpDocsEndpointDiscovery.cs                finds the MapMcp route, startup checks for the page's own endpoint
-  McpDocsExports.cs                          catalog.md, llms.txt, server.json
+  McpDocsExports.cs                          catalog.md, a file per primitive, llms.txt, server.json
   McpDocsSnapshot.cs                         public catalog snapshot for tests
   McpDocsToolErrors.cs                       a tool's errors in its _meta (hlibz/errors), read for the catalog
   McpDocsTheme.cs                            theme.css from the options, value validation

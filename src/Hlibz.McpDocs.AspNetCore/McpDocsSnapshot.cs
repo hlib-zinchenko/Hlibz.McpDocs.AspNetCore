@@ -46,7 +46,7 @@ public static class McpDocsSnapshot
         configure?.Invoke(docs);
         docs.Validate();
 
-        JsonObject node = (await CatalogAsync(services, docs, docs.McpEndpoint ?? mcpEndpoint, viewer)).AsObject();
+        JsonObject node = (await CatalogAsync(services, docs, docs.McpEndpoint ?? mcpEndpoint, viewer, showWarnings: docs.ShowDescriptionWarnings ?? true)).AsObject();
         if (!includePresentation)
         {
             node.Remove("docs");
@@ -117,15 +117,16 @@ public static class McpDocsSnapshot
             throw new ArgumentException("The stdio command needs a program to run, then its arguments, e.g. [\"dnx\", \"Acme.Mcp\", \"--yes\"].", nameof(stdioCommand));
         }
 
-        JsonObject catalog = (await CatalogAsync(services, docs, endpoint, viewer)).AsObject();
+        JsonObject catalog = (await CatalogAsync(services, docs, endpoint, viewer, showWarnings: docs.ShowDescriptionWarnings ?? false)).AsObject();
         McpDocsStaticPage.Prepare(catalog, endpoint, stdioCommand, origin: null);
         return McpDocsStaticPage.Render(docs, McpDocsAssets.Load(docs), catalog);
     }
 
-    private static async Task<JsonNode> CatalogAsync(IServiceProvider services, McpDocsOptions docs, string? endpoint, ClaimsPrincipal? viewer)
+    private static async Task<JsonNode> CatalogAsync(IServiceProvider services, McpDocsOptions docs, string? endpoint, ClaimsPrincipal? viewer, bool showWarnings)
     {
+        // showWarnings doesn't follow the environment as the served page does: the output has to be the same on every machine.
         McpServerOptions server = services.GetRequiredService<IOptions<McpServerOptions>>().Value;
-        McpDocsCatalog catalog = new McpDocsCatalog(server, docs, endpoint, tryItUnavailable: McpDocsTryItOptions.Unavailable(services));
+        McpDocsCatalog catalog = new McpDocsCatalog(server, docs, endpoint, showWarnings, tryItUnavailable: McpDocsTryItOptions.Unavailable(services));
 
         using IServiceScope scope = services.CreateScope();
         DefaultHttpContext ctx = new DefaultHttpContext { RequestServices = scope.ServiceProvider, User = viewer ?? new ClaimsPrincipal(new ClaimsIdentity()) };

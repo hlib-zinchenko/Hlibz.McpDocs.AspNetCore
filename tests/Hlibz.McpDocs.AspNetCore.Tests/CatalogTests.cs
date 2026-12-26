@@ -106,7 +106,7 @@ public class CatalogTests
     [Fact]
     public async Task Description_issues_are_reported_and_can_be_switched_off()
     {
-        await using (TestApp app = await TestApp.StartAsync())
+        await using (TestApp app = await TestApp.StartAsync(o => o.ShowDescriptionWarnings = true))
         {
             JsonNode catalog = await CatalogAsync(app);
             JsonNode sloppy = catalog["tools"]!.AsArray().Single(e => (string?)e!["definition"]!["name"] == "sloppy")!;
@@ -115,7 +115,7 @@ public class CatalogTests
             Assert.Contains(issues, i => i!.StartsWith("Parameters without a description"));
             Assert.Null(catalog["tools"]!.AsArray().Single(e => (string?)e!["definition"]!["name"] == "get_thing")!["issues"]);
         }
-        await using TestApp off = await TestApp.StartAsync(o => o.CheckDescriptions = false);
+        await using TestApp off = await TestApp.StartAsync(o => { o.CheckDescriptions = false; o.ShowDescriptionWarnings = true; });
         Assert.DoesNotContain("issues", await off.Client().GetStringAsync("/mcp-docs/catalog.json", TestContext.Current.CancellationToken));
     }
 

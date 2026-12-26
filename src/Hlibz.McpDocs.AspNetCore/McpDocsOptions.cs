@@ -80,10 +80,20 @@ public sealed class McpDocsOptions
 
     /// <summary>
     /// Check descriptions: tools, prompts and resources without one, parameters and arguments without one, tools
-    /// without annotations. Shown on the page and logged as warnings at startup. On by default; to keep the page
-    /// out of an environment, don't map it there.
+    /// without annotations. Logged as warnings at startup, and shown on the page where
+    /// <see cref="ShowDescriptionWarnings"/> says so. On by default; <see langword="false"/> turns off both.
     /// </summary>
     public bool CheckDescriptions { get; set; } = true;
+
+    /// <summary>
+    /// Whether the page shows what <see cref="CheckDescriptions"/> found. The warnings are for the server's authors, not
+    /// its users, so <see langword="null"/> (the default) shows them only in the Development environment. Set it to show
+    /// them elsewhere too, e.g. <c>!app.Environment.IsProduction()</c> to include staging. When they aren't shown they
+    /// are also left out of <c>catalog.json</c>; the startup log has them either way.
+    /// <see cref="McpDocsSnapshot"/> doesn't look at the environment: a page made with <see cref="McpDocsSnapshot.CreateHtmlAsync"/>
+    /// has them only when this is <see langword="true"/>.
+    /// </summary>
+    public bool? ShowDescriptionWarnings { get; set; }
 
     /// <summary>
     /// Print as a light, plain document whatever the screen mode, without the sidebar and toolbar.

@@ -63,6 +63,8 @@ public static class McpDocsEndpointRouteBuilderExtensions
             }
         }
 
+        bool showWarnings = docs.ShowDescriptionWarnings ?? endpoints.ServiceProvider.GetService<IHostEnvironment>()?.IsDevelopment() ?? false;
+
         McpDocsCatalog GetCatalog(HttpContext ctx)
         {
             string pb = ctx.Request.PathBase.Value ?? "";
@@ -77,7 +79,7 @@ public static class McpDocsEndpointRouteBuilderExtensions
             string endpoint = found.StartsWith('/') ? pb + found : found;
             Implementation info = server.ServerInfo
                 ?? new Implementation { Name = DefaultServer.Name ?? "mcp-server", Version = DefaultServer.Version?.ToString() ?? "1.0.0" };
-            McpDocsCatalog catalog = new McpDocsCatalog(server, docs, endpoint, pb, McpDocsTryItOptions.Unavailable(ctx.RequestServices), info);
+            McpDocsCatalog catalog = new McpDocsCatalog(server, docs, endpoint, showWarnings, pb, McpDocsTryItOptions.Unavailable(ctx.RequestServices), info);
             catalogs[pb] = catalog;
             return catalog;
         }
@@ -97,7 +99,14 @@ public static class McpDocsEndpointRouteBuilderExtensions
                 log.LogWarning("{Message}", w);
             }
 
-            if (docs.CheckDescriptions && services.GetService<IOptions<McpServerOptions>>()?.Value is { } server)
+            McpServerOptions? server = services.GetService<IOptions<McpServerOptions>>()?.Value;
+            if (server is not null && McpDocsCatalog.Unlisted(server) is { Count: > 0 } unlisted)
+            {
+                log.LogWarning("The MCP server lists {Kinds} from a handler of its own. The docs page at '{Path}' can't see those: it lists what is registered, and says it may be incomplete.",
+                    string.Join(", ", unlisted), PagePath(services, marker) ?? basePath);
+            }
+
+            if (docs.CheckDescriptions && server is not null)
             {
                 foreach (string w in McpDocsQuality.Warnings(server, docs.Include))
                 {
@@ -143,7 +152,7 @@ public static class McpDocsEndpointRouteBuilderExtensions
 
         // Exports derived from the catalog, so they list exactly what this viewer's catalog.json does. Rendered
         // once per catalog variant, origin and path; a repeat request is a lookup while the cache has room.
-        async Task Export(HttpContext ctx, string file, string contentType, Func<McpDocsExports.Source, string> render, string? attachment = null)
+        async Task Export(HttpContext ctx, string file, string contentType, Func<McpDocsExports.Source, string?> render, string? attachment = null, int depth = 0)
         {
             ThrowIfMisconfigured();
             McpDocsCatalog.Result result = await GetCatalog(ctx).GetAsync(ctx);
@@ -151,11 +160,22 @@ public static class McpDocsEndpointRouteBuilderExtensions
             string origin = $"{req.Scheme}://{req.Host}";
             string pathBase = req.PathBase.Value ?? "";
             string self = req.Path.ToUriComponent().TrimEnd('/');
-            string docsPath = self[..self.LastIndexOf('/')]; // where this file and its siblings are served; "" at the root
+            string docsPath = self; // where catalog.md and its siblings are served; "" at the root
+            for (int i = 0; i <= depth; i++) // the file, then the folders it is in
+            {
+                docsPath = docsPath[..docsPath.LastIndexOf('/')];
+            }
+
             string key = string.Join('\n', file, result.ETag, origin, pathBase, docsPath);
             if (!exports.TryGetValue(key, out McpDocsAsset? export) || export is null)
             {
-                byte[] body = Encoding.UTF8.GetBytes(render(new McpDocsExports.Source(JsonNode.Parse(result.Json)!, result.ETag, origin, pathBase, docsPath)));
+                if (render(new McpDocsExports.Source(JsonNode.Parse(result.Json)!, result.ETag, origin, pathBase, docsPath)) is not { } text)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                byte[] body = Encoding.UTF8.GetBytes(text);
                 export = new McpDocsAsset(body, contentType, McpDocsCatalog.ETagOf(body), "");
                 // Past the limit the cache drops its least recently used entries instead of growing.
                 exports.Set(key, export, new MemoryCacheEntryOptions { Size = body.Length + (key.Length * sizeof(char)) });
@@ -172,7 +192,23 @@ public static class McpDocsEndpointRouteBuilderExtensions
         group.MapMethods("/catalog.md", GetHead, ctx => Export(ctx, "catalog.md", "text/markdown; charset=utf-8", McpDocsExports.Markdown))
             .ExcludeFromDescription();
 
-        // llms.txt convention, scoped to the docs group: a short index that links to catalog.md.
+        // The same per primitive, at tools/{name}.md and so on. One this viewer can't see is a 404 like one that isn't there.
+        foreach (string folder in McpDocsExports.Folders)
+        {
+            group.MapMethods("/" + folder + "/{*file}", GetHead, ctx =>
+            {
+                string file = ((string?)ctx.Request.RouteValues["file"] ?? "").TrimEnd('/');
+                if (!file.EndsWith(".md", StringComparison.Ordinal))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return Task.CompletedTask;
+                }
+
+                return Export(ctx, folder + "/" + file, "text/markdown; charset=utf-8", s => McpDocsExports.Single(s, folder, file[..^3]), depth: 1 + file.Count(ch => ch == '/'));
+            }).ExcludeFromDescription();
+        }
+
+        // llms.txt convention, scoped to the docs group: a short index that links to catalog.md and to each primitive's own file.
         group.MapMethods("/llms.txt", GetHead, ctx => Export(ctx, "llms.txt", "text/plain; charset=utf-8", McpDocsExports.LlmsTxt))
             .ExcludeFromDescription();
 

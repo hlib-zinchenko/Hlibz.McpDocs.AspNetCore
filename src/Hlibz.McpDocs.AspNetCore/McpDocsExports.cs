@@ -58,35 +58,103 @@ internal static partial class McpDocsExports
             sb.Append("- Protocol version: ").Append(pv).Append('\n');
         }
 
+        Incomplete(sb, c);
         if ((string?)c["instructions"] is { } instructions)
         {
             sb.Append("\n## Instructions\n\n").Append(instructions.Trim()).Append('\n');
         }
 
-        Section(sb, c, "tools", "Tools", Tool);
-        Section(sb, c, "prompts", "Prompts", Prompt);
-        Section(sb, c, "resources", "Resources", Resource);
-        Section(sb, c, "resourceTemplates", "Resource templates", Template);
+        foreach (Kind kind in Kinds)
+        {
+            if (c[kind.Section] is not JsonArray { Count: > 0 } items)
+            {
+                continue;
+            }
+
+            sb.Append("\n## ").Append(kind.Heading).Append('\n');
+            foreach (JsonNode? item in items)
+            {
+                sb.Append("\n### ").Append((string?)item!["definition"]!["name"]).Append('\n');
+                kind.Write(sb, item["definition"]!, item);
+            }
+        }
+
         return sb.ToString();
     }
 
-    private static void Section(StringBuilder sb, JsonNode c, string key, string heading, Action<StringBuilder, JsonNode, JsonNode> write)
+    private static void Incomplete(StringBuilder sb, JsonNode c)
     {
-        if (c[key] is not JsonArray { Count: > 0 } items)
+        if (c["docs"]?["unlisted"] is JsonArray { Count: > 0 } kinds)
         {
-            return;
-        }
-
-        sb.Append("\n## ").Append(heading).Append('\n');
-        foreach (JsonNode? item in items)
-        {
-            write(sb, item!["definition"]!, item);
+            sb.Append("\nThis may not be everything: the server also lists ").Append(string.Join(", ", kinds.Select(k => (string?)k)))
+              .Append(" while it runs, which this can't show. Ask the server for its own list.\n");
         }
     }
 
+    // ---- one file per primitive: tools/get_order.md ----
+
+    /// <summary>One catalog section: its key in <c>catalog.json</c>, the folder its files are in, and how it is written.</summary>
+    private sealed record Kind(string Section, string Folder, string Heading, string Singular, Action<StringBuilder, JsonNode, JsonNode> Write);
+
+    private static readonly Kind[] Kinds =
+    [
+        new("tools", "tools", "Tools", "Tool", Tool),
+        new("prompts", "prompts", "Prompts", "Prompt", Prompt),
+        new("resources", "resources", "Resources", "Resource", Resource),
+        new("resourceTemplates", "resource-templates", "Resource templates", "Resource template", Template),
+    ];
+
+    /// <summary>The folders beside <c>catalog.md</c> that hold a file per primitive.</summary>
+    public static IEnumerable<string> Folders => Kinds.Select(k => k.Folder);
+
+    /// <summary>
+    /// The part of <see cref="Markdown"/> about one primitive, or <see langword="null"/> when this viewer's catalog has
+    /// none by that name: a model can read the one tool it needs without the whole reference.
+    /// </summary>
+    public static string? Single(Source s, string folder, string name)
+    {
+        JsonNode c = s.Catalog;
+        Kind kind = Kinds.First(k => k.Folder == folder);
+        if (Named(c, kind).FirstOrDefault(x => x.Name == name).Item is not { } item)
+        {
+            return null;
+        }
+
+        JsonNode d = item["definition"]!;
+        StringBuilder sb = new StringBuilder();
+        sb.Append("# ").Append((string?)d["name"]).Append("\n\n")
+          .Append(kind.Singular).Append(" of the MCP server ").Append(OneLine(Title(c))).Append(" at ").Append(Endpoint(s))
+          .Append(" (Streamable HTTP). Everything it offers: ").Append(DocsUrl(s, "llms.txt")).Append('\n');
+        kind.Write(sb, d, item);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// A section's entries under names that are unique in it. A resource is identified by its URI and may share its name,
+    /// so a repeated one gets a suffix (<c>files</c>, <c>files-2</c>). The page numbers them the same way for its anchors
+    /// and its Markdown links: <c>assignIds</c> in app.js.
+    /// </summary>
+    private static IEnumerable<(string Name, JsonNode Item)> Named(JsonNode c, Kind kind)
+    {
+        HashSet<string> used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonNode? item in c[kind.Section] as JsonArray ?? [])
+        {
+            string name = (string?)item!["definition"]!["name"] ?? "", unique = name;
+            for (int n = 2; !used.Add(unique); n++)
+            {
+                unique = name + "-" + n;
+            }
+
+            yield return (unique, item);
+        }
+    }
+
+    // A slash in a name stays one: routing doesn't decode %2F.
+    private static string FilePath(Kind kind, string name) =>
+        kind.Folder + "/" + string.Join('/', name.Split('/').Select(Uri.EscapeDataString)) + ".md";
+
     private static void Tool(StringBuilder sb, JsonNode d, JsonNode entry)
     {
-        sb.Append("\n### ").Append((string?)d["name"]).Append('\n');
         if ((string?)entry["group"] is { } group)
         {
             sb.Append("\nGroup: ").Append(group).Append('\n');
@@ -152,7 +220,6 @@ internal static partial class McpDocsExports
 
     private static void Prompt(StringBuilder sb, JsonNode d, JsonNode entry)
     {
-        sb.Append("\n### ").Append((string?)d["name"]).Append('\n');
         Description(sb, d);
         Authorization(sb, entry);
         if (d["arguments"] is JsonArray { Count: > 0 } args)
@@ -172,7 +239,6 @@ internal static partial class McpDocsExports
 
     private static void Resource(StringBuilder sb, JsonNode d, JsonNode entry)
     {
-        sb.Append("\n### ").Append((string?)d["name"]).Append('\n');
         sb.Append("\nURI: `").Append((string?)d["uri"]).Append("`\n");
         if ((string?)d["mimeType"] is { } mime)
         {
@@ -185,7 +251,6 @@ internal static partial class McpDocsExports
 
     private static void Template(StringBuilder sb, JsonNode d, JsonNode entry)
     {
-        sb.Append("\n### ").Append((string?)d["name"]).Append('\n');
         sb.Append("\nURI template: `").Append((string?)d["uriTemplate"]).Append("`\n");
         if ((string?)d["mimeType"] is { } mime)
         {
@@ -638,29 +703,31 @@ internal static partial class McpDocsExports
         }
 
         sb.Append("\nMCP server over Streamable HTTP at ").Append(Endpoint(s)).Append(".\n");
-        sb.Append("\n## Docs\n\n- [Full reference](").Append(DocsUrl(s, "catalog.md")).Append("): every tool, prompt and resource with its parameters\n");
+        Incomplete(sb, c);
+        sb.Append("\n## Docs\n\n- [Full reference](").Append(DocsUrl(s, "catalog.md")).Append("): every tool, prompt and resource with its parameters, in one file\n");
         sb.Append("- [Machine-readable catalog](").Append(DocsUrl(s, "catalog.json")).Append("): the same as JSON, as `tools/list` returns it\n");
 
-        List(sb, c, "tools", "Tools");
-        List(sb, c, "prompts", "Prompts");
-        List(sb, c, "resources", "Resources");
-        List(sb, c, "resourceTemplates", "Resource templates");
+        foreach (Kind kind in Kinds)
+        {
+            List(sb, s, kind);
+        }
+
         return sb.ToString();
     }
 
-    private static void List(StringBuilder sb, JsonNode c, string key, string heading)
+    private static void List(StringBuilder sb, Source s, Kind kind)
     {
-        if (c[key] is not JsonArray { Count: > 0 } items)
+        if (s.Catalog[kind.Section] is not JsonArray { Count: > 0 })
         {
             return;
         }
 
-        sb.Append("\n## ").Append(heading).Append("\n\n");
-        foreach (JsonNode? item in items)
+        sb.Append("\n## ").Append(kind.Heading).Append("\n\n");
+        foreach ((string name, JsonNode item) in Named(s.Catalog, kind))
         {
-            JsonNode d = item!["definition"]!;
+            JsonNode d = item["definition"]!;
             string? first = ((string?)d["description"] ?? "").Replace("\r", "").Split('\n').FirstOrDefault(l => l.Trim().Length > 0)?.Trim();
-            sb.Append("- `").Append((string?)d["name"]).Append('`');
+            sb.Append("- [").Append((string?)d["name"]).Append("](").Append(DocsUrl(s, FilePath(kind, name))).Append(')');
             if (first is not null)
             {
                 sb.Append(": ").Append(first);

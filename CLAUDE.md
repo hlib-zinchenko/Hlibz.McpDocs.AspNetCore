@@ -11,7 +11,7 @@ posts that exact shape to a real endpoint, so an SDK change to the wire format f
 already registered (`McpServerOptions` collections), lists `[Authorize]`d primitives with their requirements
 (`GatedPrimitives = Show`, the default) or per viewer (`Hide`), narrowed first by `Include` (one page per route of a server
 mapped at several, `IncludeTests`; the catalog, exports, snapshot and description warnings all follow it), and serves the page, the catalog and
-exports (`catalog.md`, `llms.txt`, `server.json`, a self-contained `docs.html`). The README's
+exports (`catalog.md`, a Markdown file per primitive such as `tools/{name}.md`, `llms.txt`, `server.json`, a self-contained `docs.html`). The README's
 Development section maps each source file to what it does; keep that map in step.
 
 - The page is `Assets/` (`index.html`, `app.js`, `app.css`, `print.css`): vanilla JS, no
