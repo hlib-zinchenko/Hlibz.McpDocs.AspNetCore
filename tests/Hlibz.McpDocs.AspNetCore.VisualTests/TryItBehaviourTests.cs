@@ -98,6 +98,25 @@ public class TryItBehaviourTests : IAsyncLifetime
         [McpServerTool(Name = "rename", Destructive = false), Description("Renames.")]
         public string Rename([Description("New name")] string name) => name;
 
+        /// <summary>Whether the last <c>slow_rename</c> call was told that its caller is gone.</summary>
+        public static readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        [McpServerTool(Name = "slow_rename", Destructive = false), Description("Never finishes on its own.")]
+        public async Task<string> SlowRename(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Cancelled.TrySetResult();
+                throw;
+            }
+
+            return "done";
+        }
+
         [McpServerTool(Name = "wipe", Destructive = true), Description("Wipes everything.")]
         [Authorize(Roles = "admin")]
         public string Wipe() => "wiped";
@@ -341,5 +360,29 @@ public class TryItBehaviourTests : IAsyncLifetime
         await page.ClickAsync("dialog.ti .ti-saved .btn");
         Assert.Equal("", await page.InputValueAsync("#ti-token"));
         Assert.Null(await Eval<string?>(page, "sessionStorage.getItem('mcp-docs-token:/mcp')"));
+    }
+
+    [Fact]
+    public async Task Cancel_stops_a_running_call_and_the_console_can_send_again()
+    {
+        IPage page = await (await _browser.NewContextAsync()).NewPageAsync();
+        await page.GotoAsync($"{_app.BaseUrl}/mcp-docs/");
+        await page.ClickAsync("[aria-label='Try slow_rename']");
+        ILocator send = page.Locator("dialog.ti .ti-send"), cancel = page.Locator("dialog.ti .ti-actions .btn", new() { HasTextString = "Cancel" });
+        await Assertions.Expect(cancel).ToBeHiddenAsync();
+
+        await send.ClickAsync();
+        await Assertions.Expect(cancel).ToBeVisibleAsync();
+        await Assertions.Expect(send).ToBeDisabledAsync();
+        await cancel.ClickAsync();
+
+        await Assertions.Expect(page.Locator("dialog.ti .ti-banner")).ToHaveTextAsync("Cancelled. The server may have made the change already.");
+        await Assertions.Expect(cancel).ToBeHiddenAsync();
+        await Assertions.Expect(send).ToBeEnabledAsync();
+        await Assertions.Expect(send).ToBeFocusedAsync(); // not lost with the button that went away
+        await TryTools.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); // the server knows too
+
+        await send.ClickAsync();
+        await Assertions.Expect(cancel).ToBeVisibleAsync();
     }
 }

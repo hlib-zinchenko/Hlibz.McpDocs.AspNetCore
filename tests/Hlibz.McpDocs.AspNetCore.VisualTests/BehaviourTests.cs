@@ -36,8 +36,9 @@ public class BehaviourTests : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         _app = await VisualApp.StartAsync(
-            server: s => s.WithTools([Hostile_tool(), AllOf_tool(), Failing_tool(), .. Order_tools()]).WithTools<RecursiveTools>(),
-            docs: o => { o.AuthHeader = "Authorization"; o.AuthHint = Hostile; o.ShowMeta = true; });
+            server: s => s.WithTools([Hostile_tool(), AllOf_tool(), Failing_tool(), .. Order_tools()]).WithTools<RecursiveTools>()
+                .WithResources([Twin("twin://1"), Twin("twin://2"), McpServerResource.Create((string id) => id, new() { UriTemplate = "thing://{id}", Name = "by id" })]),
+            docs: o => { o.AuthHeader = "Authorization"; o.AuthPlaceholder = "Bearer <your token>"; o.AuthHint = Hostile; o.ShowMeta = true; });
         _pw = await Playwright.CreateAsync();
         _browser = await _pw.Chromium.LaunchAsync();
     }
@@ -76,6 +77,9 @@ public class BehaviourTests : IAsyncLifetime
             """).RootElement.Clone();
         return tool;
     }
+
+    private static McpServerResource Twin(string uri) =>
+        McpServerResource.Create(() => "text", new() { UriTemplate = uri, Name = "twin", Description = "At " + uri });
 
     private const string Blocks = """
         First line,
@@ -153,6 +157,10 @@ public class BehaviourTests : IAsyncLifetime
         Assert.Empty(errors);
         return page;
     }
+
+    // Deep fields are built when opened, and hold more of them.
+    private static Task OpenAll(IPage page, string id) => page.EvaluateAsync(
+        "id => { for (let t; (t = document.getElementById(id).querySelector('.toggle[aria-expanded=false]'));) t.click(); }", id);
 
     private static Task<T> Eval<T>(IPage page, string js) => page.EvaluateAsync<T>(js);
 
@@ -267,6 +275,112 @@ public class BehaviourTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Deep_fields_are_built_when_opened()
+    {
+        IPage page = await Open("#tool/save_tree");
+        const string Closed = "[id='tool/save_tree'] .toggle[aria-expanded=false]";
+        Assert.True(await page.Locator(Closed).CountAsync() > 0);
+        Assert.Equal(0, await page.Locator("[id='tool/save_tree'] .collapsed > .kids > *").CountAsync());
+
+        int before = await page.Locator("[id='tool/save_tree'] .prop-name").CountAsync();
+        ILocator toggle = page.Locator(Closed).First;
+        IElementHandle row = (await toggle.ElementHandleAsync())!;
+        await row.ClickAsync();
+        int opened = await page.Locator("[id='tool/save_tree'] .prop-name").CountAsync();
+        Assert.True(opened > before);
+        await row.ClickAsync();
+        await row.ClickAsync(); // built once
+        Assert.Equal(opened, await page.Locator("[id='tool/save_tree'] .prop-name").CountAsync());
+    }
+
+    [Fact]
+    public async Task Copy_as_Markdown_copies_the_primitives_own_file()
+    {
+        IPage page = await Open("");
+        await page.Context.GrantPermissionsAsync(["clipboard-read", "clipboard-write"]);
+        // Every kind, and two resources that share a name: the page and the server have to number them alike.
+        foreach ((string id, string path) in new[]
+        {
+            ("tool/create_order", "tools/create_order.md"), ("prompt/greet", "prompts/greet.md"),
+            ("resource/twin", "resources/twin.md"), ("resource/twin-2", "resources/twin-2.md"), ("template/by id", "resource-templates/by%20id.md"),
+        })
+        {
+            ILocator button = page.Locator($"[id='{id}'] .md-copy");
+            await button.ClickAsync();
+            await Assertions.Expect(button).ToHaveTextAsync("Copied");
+            await Assertions.Expect(page.Locator("[role=status].sr-only")).ToHaveTextAsync("Copied");
+            string copied = await Eval<string>(page, "navigator.clipboard.readText()");
+            Assert.Equal(await new HttpClient().GetStringAsync($"{_app.BaseUrl}/mcp-docs/{path}", TestContext.Current.CancellationToken), copied);
+            await Assertions.Expect(button).ToHaveTextAsync("Copy as Markdown");
+        }
+
+        await page.RouteAsync("**/tools/create_order.md", r => r.FulfillAsync(new() { Status = 404 }));
+        await page.Locator("[id='tool/create_order'] .md-copy").ClickAsync();
+        await Assertions.Expect(page.Locator("[id='tool/create_order'] .md-copy")).ToHaveTextAsync("Copy failed");
+    }
+
+    private async Task<string> Snippet(IPage page, string client)
+    {
+        await page.ClickAsync($"#connect-tab-{client}");
+        return await Eval<string>(page, "document.querySelector('#connect-panel pre').textContent");
+    }
+
+    [Fact]
+    public async Task Connect_snippets_keep_the_token_out_of_files_where_the_client_can()
+    {
+        IPage page = await Open("");
+        string url = _app.BaseUrl + "/mcp";
+
+        Assert.Equal($"codex mcp add visual-server --url {url} \\\n  --bearer-token-env-var VISUAL_SERVER_TOKEN", await Snippet(page, "codex"));
+
+        using JsonDocument vscode = JsonDocument.Parse(await Snippet(page, "vscode"));
+        Assert.Equal("Bearer ${input:visual-server-token}", vscode.RootElement.GetProperty("servers").GetProperty("visual-server").GetProperty("headers").GetProperty("Authorization").GetString());
+        JsonElement input = vscode.RootElement.GetProperty("inputs")[0];
+        Assert.Equal(("promptString", "visual-server-token", true), (input.GetProperty("type").GetString(), input.GetProperty("id").GetString(), input.GetProperty("password").GetBoolean()));
+        // The install link carries the same.
+        string link = await Eval<string>(page, "decodeURIComponent(document.querySelector('.install-btn').getAttribute('href').split('?')[1])");
+        using JsonDocument install = JsonDocument.Parse(link);
+        Assert.Equal("Bearer ${input:visual-server-token}", install.RootElement.GetProperty("headers").GetProperty("Authorization").GetString());
+        Assert.Equal("visual-server-token", install.RootElement.GetProperty("inputs")[0].GetProperty("id").GetString());
+
+        using JsonDocument vs = JsonDocument.Parse(await Snippet(page, "visual-studio"));
+        JsonElement server = vs.RootElement.GetProperty("servers").GetProperty("visual-server");
+        Assert.Equal(url, server.GetProperty("url").GetString());
+        Assert.Equal("Bearer <your token>", server.GetProperty("requestInit").GetProperty("headers").GetProperty("Authorization").GetString());
+    }
+
+    [Theory]
+    [InlineData(null, "", "codex mcp add acme.v2 --url {url}", null)]
+    [InlineData("X-Api-Key", "my key", "[mcp_servers.\"acme.v2\"]\nurl = \"{url}\"\nenv_http_headers = { \"X-Api-Key\" = \"ACME_V2_TOKEN\" }", "${input:acme.v2-token}")]
+    [InlineData("Authorization", "ApiKey abc", "[mcp_servers.\"acme.v2\"]\nurl = \"{url}\"\nenv_http_headers = { \"Authorization\" = \"ACME_V2_TOKEN\" }", "ApiKey ${input:acme.v2-token}")]
+    public async Task Connect_snippets_follow_the_auth_header(string? header, string placeholder, string codex, string? vscode)
+    {
+        await using VisualApp app = await VisualApp.StartAsync(docs: o => { o.ServerKey = "acme.v2"; o.AuthHeader = header; o.AuthPlaceholder = placeholder; });
+        IPage page = await _browser.NewPageAsync();
+        await page.GotoAsync(app.BaseUrl + "/mcp-docs/");
+        Assert.Equal(codex.Replace("{url}", app.BaseUrl + "/mcp"), await Snippet(page, "codex"));
+        using JsonDocument json = JsonDocument.Parse(await Snippet(page, "vscode"));
+        JsonElement server = json.RootElement.GetProperty("servers").GetProperty("acme.v2");
+        Assert.Equal(vscode is not null, json.RootElement.TryGetProperty("inputs", out _));
+        Assert.Equal(vscode, server.TryGetProperty("headers", out JsonElement headers) ? headers.GetProperty(header!).GetString() : null);
+        await page.CloseAsync();
+    }
+
+    [Fact]
+    public async Task The_overview_says_when_the_server_lists_more_than_the_page_can()
+    {
+        Assert.Equal(0, await (await Open("")).Locator(".unlisted").CountAsync());
+
+        await using VisualApp app = await VisualApp.StartAsync(server: s => s
+            .WithListToolsHandler((_, _) => ValueTask.FromResult(new ModelContextProtocol.Protocol.ListToolsResult()))
+            .WithListResourcesHandler((_, _) => ValueTask.FromResult(new ModelContextProtocol.Protocol.ListResourcesResult())));
+        IPage page = await _browser.NewPageAsync();
+        await page.GotoAsync(app.BaseUrl + "/mcp-docs/");
+        await Assertions.Expect(page.Locator("#overview .unlisted")).ToContainTextAsync("This server also lists tools, resources while it runs");
+        await page.CloseAsync();
+    }
+
+    [Fact]
     public async Task Field_toggles_tell_assistive_technology_their_state()
     {
         IPage page = await Open("#tool/save_tree");
@@ -274,7 +388,8 @@ public class BehaviourTests : IAsyncLifetime
         Assert.Equal("true", await toggle.GetAttributeAsync("aria-expanded"));
         await toggle.ClickAsync();
         Assert.Equal("false", await toggle.GetAttributeAsync("aria-expanded"));
-        // Every toggle says what its row shows, the ones that start closed too.
+        await OpenAll(page, "tool/save_tree");
+        // Every toggle says what its row shows, the ones that started closed too.
         Assert.True(await Eval<bool>(page, "[...document.querySelectorAll('.toggle')].every(t => t.getAttribute('aria-expanded') === String(!t.parentNode.classList.contains('collapsed')))"));
     }
 
@@ -282,6 +397,7 @@ public class BehaviourTests : IAsyncLifetime
     public async Task Recursion_chips_say_what_they_repeat()
     {
         IPage page = await Open("#tool/save_tree");
+        await OpenAll(page, "tool/save_tree");
         // The SDK refers back by field pointer (#/properties/tree/properties/root/properties/children), so the chip names
         // the field the type first appeared as, not the field that repeats it.
         string[] chips = await Eval<string[]>(page, In("tool/save_tree", ".chip.recursive") + ".map(e => e.textContent)");

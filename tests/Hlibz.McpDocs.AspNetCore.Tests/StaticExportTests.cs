@@ -33,7 +33,7 @@ public class StaticExportTests
     public async Task Page_is_one_file_with_the_viewers_catalog()
     {
         await using TestApp app = await TestApp.StartAsync();
-        string html = await McpDocsSnapshot.CreateHtmlAsync(app.App.Services, o => o.Title = "Docs <&>", mcpEndpoint: Endpoint);
+        string html = await McpDocsSnapshot.CreateHtmlAsync(app.App.Services, o => { o.Title = "Docs <&>"; o.ShowDescriptionWarnings = true; }, mcpEndpoint: Endpoint);
 
         Assert.StartsWith("<!doctype html>", html);
         Assert.Contains("<title>Docs &lt;&amp;&gt;</title>", html);
@@ -47,7 +47,8 @@ public class StaticExportTests
         Assert.Equal(Endpoint, d["mcpEndpoint"]!.GetValue<string>());
         Assert.Null(d["stdio"]);
 
-        // The same primitives the JSON snapshot lists, for the same (anonymous) viewer.
+        // The same primitives the JSON snapshot lists, for the same (anonymous) viewer. That one has the description
+        // warnings by default, and a page to publish doesn't.
         JsonNode snapshot = JsonNode.Parse(await McpDocsSnapshot.CreateAsync(app.App.Services, includePresentation: true))!;
         Assert.True(JsonNode.DeepEquals(snapshot["tools"], cat["tools"]));
         Assert.True(JsonNode.DeepEquals(snapshot["resourceTemplates"], cat["resourceTemplates"]));

@@ -43,6 +43,7 @@ internal sealed class McpDocsCatalog
     private readonly string? _endpoint;
     private readonly string _pathBase;
     private readonly string? _tryItUnavailable;
+    private readonly bool _showWarnings;
     private readonly Item[] _items;
     private readonly int[] _gated; // indexes into _items; empty when gated primitives are shown to everyone
     private readonly ConcurrentDictionary<string, Result> _results = new(StringComparer.Ordinal);
@@ -50,9 +51,12 @@ internal sealed class McpDocsCatalog
     // tryItUnavailable: why the try-it console can't run against this server, if it can't (McpDocsTryItOptions.Unavailable).
     // info: the server's name and version when McpServerOptions.ServerInfo has none. The served page passes what the SDK
     // tells clients then (the entry assembly's); a snapshot passes nothing, since in a test that is the test runner's.
-    public McpDocsCatalog(McpServerOptions server, McpDocsOptions docs, string? resolvedEndpoint, string pathBase = "", string? tryItUnavailable = null,
-        Implementation? info = null)
+    // showWarnings: whether entries carry what the description check found, once McpDocsOptions.ShowDescriptionWarnings'
+    // default is settled: that depends on the environment for the served page only.
+    public McpDocsCatalog(McpServerOptions server, McpDocsOptions docs, string? resolvedEndpoint, bool showWarnings, string pathBase = "",
+        string? tryItUnavailable = null, Implementation? info = null)
     {
+        _showWarnings = showWarnings && docs.CheckDescriptions;
         _info = server.ServerInfo ?? info;
         _registered = Registered(server).ToArray();
         _pathBase = pathBase;
@@ -82,6 +86,32 @@ internal sealed class McpDocsCatalog
 
     /// <summary>Whether the server still has exactly the primitives this was built from; they can change while it runs.</summary>
     public bool IsCurrent() => Registered(_server).SequenceEqual(_registered, ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// What the server also lists from handlers of its own ("tools", "prompts", "resources"). Those answer per request
+    /// and aren't registered anywhere, so the catalog can't have them; the page says it may be incomplete.
+    /// </summary>
+    public static List<string> Unlisted(McpServerOptions server)
+    {
+        McpServerHandlers handlers = server.Handlers;
+        List<string> kinds = new List<string>();
+        if (handlers.ListToolsHandler is not null)
+        {
+            kinds.Add("tools");
+        }
+
+        if (handlers.ListPromptsHandler is not null)
+        {
+            kinds.Add("prompts");
+        }
+
+        if (handlers.ListResourcesHandler is not null || handlers.ListResourceTemplatesHandler is not null)
+        {
+            kinds.Add("resources");
+        }
+
+        return kinds;
+    }
 
     private static IEnumerable<IMcpServerPrimitive> Registered(McpServerOptions server) =>
         [.. server.ToolCollection ?? [], .. server.PromptCollection ?? [], .. server.ResourceCollection ?? []];
@@ -177,6 +207,17 @@ internal sealed class McpDocsCatalog
             }
             w.WriteEndArray();
             WriteTryIt(w);
+            if (Unlisted(_server) is { Count: > 0 } unlisted)
+            {
+                w.WriteStartArray("unlisted");
+                foreach (string kind in unlisted)
+                {
+                    w.WriteStringValue(kind);
+                }
+
+                w.WriteEndArray();
+            }
+
             w.WriteEndObject();
 
             // Every entry: { definition, group? and errors? (tools only), authorization?, issues? }
@@ -225,7 +266,7 @@ internal sealed class McpDocsCatalog
                         McpDocsAuthorization.WriteRequirements(w, item.Primitive);
                     }
 
-                    if (_docs.CheckDescriptions && McpDocsQuality.Check(item.Primitive) is { Count: > 0 } issues)
+                    if (_showWarnings && McpDocsQuality.Check(item.Primitive) is { Count: > 0 } issues)
                     {
                         w.WriteStartArray("issues");
                         foreach (string issue in issues)

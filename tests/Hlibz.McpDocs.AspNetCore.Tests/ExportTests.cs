@@ -136,8 +136,69 @@ public class ExportTests
         string text = await res.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
         Assert.StartsWith("# Test Server", text);
         Assert.Contains("(http://localhost/mcp-docs/catalog.md)", text);
-        Assert.Contains("- `get_thing`: Gets a thing.", text);
-        Assert.Contains("`delete_thing`", text);
+        Assert.Contains("- [get_thing](http://localhost/mcp-docs/tools/get_thing.md): Gets a thing.", text);
+        Assert.Contains("- [delete_thing](", text);
+        Assert.Contains("- [thing](http://localhost/mcp-docs/resource-templates/thing.md)", text);
+    }
+
+    private static McpServerResource Resource(string uri, string name) =>
+        McpServerResource.Create(() => "text", new() { UriTemplate = uri, Name = name, Description = "At " + uri + "." });
+
+    [Theory]
+    [InlineData("/mcp-docs", "")]
+    [InlineData("/", "/base")]
+    [InlineData("/{tenant}/docs", "")]
+    public async Task Every_link_in_llms_txt_leads_to_that_primitive(string pattern, string pathBase)
+    {
+        await using TestApp app = await TestApp.StartAsync(docsPattern: pattern, beforeDocs: b => b.UsePathBase("/base"), server: s => s
+            .WithResources([Resource("a://1", "files"), Resource("a://2", "files"), Resource("a://3", "files-2"), Resource("a://4", "guides/read me")]));
+        string root = pathBase + pattern.Replace("{tenant}", "acme").TrimEnd('/');
+        string llms = await app.Client().GetStringAsync(root + "/llms.txt", TestContext.Current.CancellationToken);
+
+        System.Text.RegularExpressions.MatchCollection links = System.Text.RegularExpressions.Regex.Matches(llms, @"^- \[(.+)\]\((\S+)\)(?:: (.+))?$", System.Text.RegularExpressions.RegexOptions.Multiline);
+        Assert.Equal(2 + 5 + 1 + 5 + 1, links.Count); // the two references, then tools, prompts, resources and templates
+        foreach (System.Text.RegularExpressions.Match link in links.Skip(2))
+        {
+            string md = await app.Client().GetStringAsync(link.Groups[2].Value, TestContext.Current.CancellationToken);
+            Assert.StartsWith("# " + link.Groups[1].Value + "\n", md);
+            Assert.Contains(link.Groups[3].Value, md); // its own description, so a repeated name leads to the right one
+            Assert.Contains($"http://localhost{root}/llms.txt", md);
+        }
+
+        Assert.Contains("/resources/guides/read%20me.md): At a://4.", llms);
+        Assert.Contains("/resources/files.md): At a://1.", llms);
+        Assert.Contains("/resources/files-2.md): At a://2.", llms);
+        Assert.Contains("/resources/files-2-2.md): At a://3.", llms);
+    }
+
+    [Fact]
+    public async Task A_primitive_file_has_what_catalog_md_says_about_it()
+    {
+        await using TestApp app = await TestApp.StartAsync();
+        HttpResponseMessage res = await app.Client().GetAsync("/mcp-docs/tools/list_things.md", TestContext.Current.CancellationToken);
+        Assert.Equal("text/markdown", res.Content.Headers.ContentType!.MediaType);
+        Assert.NotNull(res.Headers.ETag);
+        string file = await res.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        string all = await app.Client().GetStringAsync("/mcp-docs/catalog.md", TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("# list_things\n\nTool of the MCP server Test Server at http://localhost/mcp (Streamable HTTP).", file);
+        Assert.Contains(file[file.IndexOf("\nLists things.", StringComparison.Ordinal)..], all);
+        Assert.DoesNotContain("get_thing", file);
+    }
+
+    [Theory]
+    [InlineData("tools/nope.md")]
+    [InlineData("tools/get_thing")]
+    [InlineData("tools/")]
+    [InlineData("tools/greet.md")]
+    [InlineData("prompts/get_thing.md")]
+    [InlineData("tools/delete_thing.md")]
+    public async Task A_primitive_file_that_is_not_in_the_viewers_catalog_is_not_found(string path)
+    {
+        await using TestApp app = await TestApp.StartAsync(o => o.GatedPrimitives = McpDocsGatedPrimitives.Hide);
+        Assert.Equal(HttpStatusCode.NotFound, (await app.Client().GetAsync("/mcp-docs/" + path, TestContext.Current.CancellationToken)).StatusCode);
+        // delete_thing is there for those who may see it.
+        Assert.Equal(HttpStatusCode.OK, (await app.Client("admin").GetAsync("/mcp-docs/tools/delete_thing.md", TestContext.Current.CancellationToken)).StatusCode);
     }
 
     [Fact]
@@ -223,7 +284,7 @@ public class ExportTests
     public async Task Exports_inherit_the_group_authorization()
     {
         await using TestApp app = await TestApp.StartAsync(requireAuth: true);
-        foreach (string? path in new[] { "catalog.md", "llms.txt" })
+        foreach (string? path in new[] { "catalog.md", "llms.txt", "tools/get_thing.md" })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await app.Client().GetAsync("/mcp-docs/" + path, TestContext.Current.CancellationToken)).StatusCode);
         }

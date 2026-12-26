@@ -17,9 +17,10 @@ namespace Hlibz.McpDocs.AspNetCore.Tests;
 /// <summary>Where the page can be mapped, and a server that changes or is flooded while it runs.</summary>
 public class HostingTests
 {
-    internal static async Task<WebApplication> StartAsync(Action<WebApplication> map, Action<McpServerOptions>? server = null, List<string>? log = null)
+    internal static async Task<WebApplication> StartAsync(Action<WebApplication> map, Action<McpServerOptions>? server = null, List<string>? log = null,
+        string environment = "Production")
     {
-        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         if (log is not null)
@@ -121,6 +122,54 @@ public class HostingTests
         Assert.Contains("### later", await http.GetStringAsync("/mcp-docs/catalog.md", TestContext.Current.CancellationToken));
         Assert.True(tools.Remove(first));
         Assert.Equal(["later"], await Page());
+    }
+
+    [Theory]
+    [InlineData("Development", null, true)]
+    [InlineData("Staging", null, false)]
+    [InlineData("Production", null, false)]
+    [InlineData("Staging", true, true)]
+    [InlineData("Production", true, true)]
+    [InlineData("Development", false, false)]
+    public async Task Description_warnings_show_in_Development_unless_told_otherwise_and_are_always_logged(string environment, bool? show, bool shown)
+    {
+        List<string> log = [];
+        await using WebApplication app = await StartAsync(a => { a.MapMcp("/mcp"); a.MapMcpDocs(configure: o => o.ShowDescriptionWarnings = show); },
+            o => o.ToolCollection = [McpServerTool.Create(() => "ok", new() { Name = "bare" })], log, environment);
+        // Hidden means not sent, in the page's file export too.
+        foreach (string file in new[] { "catalog.json", "docs.html" })
+        {
+            Assert.Equal(shown, (await app.GetTestClient().GetStringAsync("/mcp-docs/" + file, TestContext.Current.CancellationToken)).Contains("No description.", StringComparison.Ordinal));
+        }
+
+        Assert.Contains(log, l => l.Contains("tool bare: No description.", StringComparison.Ordinal));
+        // A published page leaves them out wherever it is made, unless asked.
+        Assert.Equal(show == true, (await McpDocsSnapshot.CreateHtmlAsync(app.Services, o => o.ShowDescriptionWarnings = show)).Contains("No description.", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_server_that_lists_from_its_own_handler_is_said_to_be_incomplete(bool handler)
+    {
+        List<string> log = [];
+        await using WebApplication app = await StartAsync(a => { a.MapMcp("/mcp"); a.MapMcpDocs(); }, o =>
+        {
+            o.ToolCollection = [McpServerTool.Create(() => "ok", new() { Name = "registered" })];
+            if (handler)
+            {
+                o.Handlers.ListToolsHandler = (_, _) => ValueTask.FromResult(new ModelContextProtocol.Protocol.ListToolsResult());
+            }
+        }, log);
+        HttpClient http = app.GetTestClient();
+
+        Assert.Equal(handler, log.Any(l => l.Contains("lists tools from a handler of its own", StringComparison.Ordinal)));
+        JsonNode docs = JsonNode.Parse(await http.GetStringAsync("/mcp-docs/catalog.json", TestContext.Current.CancellationToken))!["docs"]!;
+        Assert.Equal(handler ? ["tools"] : null, docs["unlisted"]?.AsArray().Select(k => (string)k!).ToArray());
+        foreach (string file in new[] { "catalog.md", "llms.txt" })
+        {
+            Assert.Equal(handler, (await http.GetStringAsync("/mcp-docs/" + file, TestContext.Current.CancellationToken)).Contains("This may not be everything: the server also lists tools", StringComparison.Ordinal));
+        }
     }
 
     [Fact]

@@ -180,14 +180,35 @@
     if (focused && focused.focus) focused.focus({ preventScroll: true });
     return ok;
   }
+  // The same for text that has to be fetched first. The clipboard takes a promise, which keeps the click's permission
+  // while it loads (Safari refuses a write that starts later).
+  function copyLater(load) {
+    var text = load(), written = null;
+    if (window.isSecureContext && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      try {
+        written = navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(function (t) { return new Blob([t], { type: 'text/plain' }); }) })]);
+      } catch (e) { written = null; } // an older ClipboardItem takes no promise
+    }
+    function plain() { return text.then(copyText, function () { return false; }); }
+    return written ? written.then(function () { return true; }, plain) : plain();
+  }
+  // Runs a copy and says how it went, on the button and to screen readers, which don't announce a button's new text.
+  var copyStatus = null;
+  function copying(b, copied) {
+    var label = b._label || (b._label = b.textContent);
+    copied.then(function (ok) {
+      b.textContent = ok ? 'Copied' : 'Copy failed';
+      if (!copyStatus) copyStatus = document.body.appendChild(el('div', { class: 'sr-only', role: 'status' }));
+      // Inside an open modal dialog the rest of the page is inert, a live region included.
+      (b.closest('dialog') || document.body).appendChild(copyStatus);
+      copyStatus.textContent = '';
+      requestAnimationFrame(function () { copyStatus.textContent = b.textContent === label ? '' : b.textContent; });
+      clearTimeout(b._timer);
+      b._timer = setTimeout(function () { b.textContent = label; copyStatus.textContent = ''; }, 1400);
+    });
+  }
   function copyButton(getText) {
-    return el('button', { class: 'btn', type: 'button', onclick: function (e) {
-      var b = e.currentTarget;
-      copyText(getText()).then(function (ok) {
-        b.textContent = ok ? 'Copied' : 'Copy failed';
-        setTimeout(function () { b.textContent = 'Copy'; }, 1400);
-      });
-    } }, 'Copy');
+    return el('button', { class: 'btn', type: 'button', text: 'Copy', onclick: function (e) { copying(e.currentTarget, copyText(getText())); } });
   }
   // A sample panel: foldable JSON, Copy, and one Collapse all / Expand all toggle when there is
   // something below the top level to fold. Collapse all keeps the top level open.
@@ -428,9 +449,18 @@
       if (path.indexOf(t[1]) >= 0) {
         row.appendChild(el('div', { class: 'chips' }, el('span', { class: 'chip recursive', title: 'Not expanded again: it contains itself' }, '↻ recursive: ', recursionLabel(t[1], rootSchema))));
       } else if (depth < 8) {
-        var kids = el('div', { class: 'kids' }, schemaBody(child, rootSchema, path.concat([t[1]]), depth + 1, t[1]));
+        // Deep fields start closed and are built when first opened: on a large server they are half of the page.
+        var kids = el('div', { class: 'kids' }), built = false;
+        var build = function () {
+          if (built) return;
+          built = true;
+          append(kids, schemaBody(child, rootSchema, path.concat([t[1]]), depth + 1, t[1]));
+        };
+        if (depth < 2) build();
         var n = Object.keys(child.properties || {}).length;
         var toggle = el('button', { class: 'toggle', type: 'button', 'aria-expanded': String(depth < 2), onclick: function () {
+          // At first render safeSection reports a schema that can't be shown; here nothing else would.
+          try { build(); } catch (e) { if (window.console) console.error(e); append(kids, el('p', { class: 'error', text: 'Could not show these fields: ' + e.message })); }
           toggle.setAttribute('aria-expanded', String(!row.classList.toggle('collapsed')));
         } },
           n ? n + (n === 1 ? ' field' : ' fields') : 'variants');
@@ -556,8 +586,8 @@
     'Closed world': 'Works only within the server\u2019s own domain (openWorldHint: false)',
     'No annotations': 'The server does not describe this tool\u2019s side effects'
   };
-  function badgeRow(list, extra) {
-    return el('div', { class: 'badges' }, extra, list.map(function (b) { return el('span', { class: 'badge ' + b.cls, title: RISK_TITLES[b.text] || null, text: b.text }); }));
+  function badgeRow(list, extra, last) {
+    return el('div', { class: 'badges' }, extra, list.map(function (b) { return el('span', { class: 'badge ' + b.cls, title: RISK_TITLES[b.text] || null, text: b.text }); }), last);
   }
 
   // ---------------------------------------------------------------- authorization
@@ -597,6 +627,29 @@
   }
   function shellArg(a) { return /^[\w@%+=:,.\/-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'"; }
 
+  // A key Codex reads bare: [mcp_servers.acme-orders]; anything else is quoted, as TOML allows.
+  function tomlKey(k) { return /^[\w-]+$/.test(k) ? k : JSON.stringify(k); }
+  // The auth value as VS Code asks for it: a prompt when the server first starts, kept in its secret storage, so the
+  // token isn't in a file people commit. The placeholder's <…> is what the reader fills in; its scheme stays.
+  function promptedAuth(key, h, p) {
+    var id = key + '-token', ref = '${input:' + id + '}', slot = /<[^<>]*>/, scheme = h.toLowerCase() === 'authorization' && /^(\S+)\s+\S/.exec(p);
+    return {
+      value: slot.test(p) ? p.replace(slot, function () { return ref; }) : scheme ? scheme[1] + ' ' + ref : ref,
+      inputs: [{ type: 'promptString', id: id, description: h + ' for ' + key, password: true }]
+    };
+  }
+  // Codex reads secrets from environment variables. A bearer token has its own setting; any other value goes whole.
+  function codexSnippet(key, url, h, p) {
+    if (!h) return { hint: 'Run in a terminal:', text: 'codex mcp add ' + shellArg(key) + ' --url ' + shellArg(url) };
+    var env = key.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^(\d)/, '_$1') + '_TOKEN'; // [A-Z0-9_] only: safe in the hint
+    if (h.toLowerCase() === 'authorization' && /^bearer\s/i.test(p))
+      return { hint: 'Put the token in the environment variable <code>' + env + '</code> and run in a terminal:',
+        text: 'codex mcp add ' + shellArg(key) + ' --url ' + shellArg(url) + ' \\\n  --bearer-token-env-var ' + env };
+    return { hint: 'Put the header\u2019s whole value in the environment variable <code>' + env + '</code> and add to <code>~/.codex/config.toml</code>:',
+      text: '[mcp_servers.' + tomlKey(key) + ']\nurl = ' + JSON.stringify(url) + '\nenv_http_headers = { ' + JSON.stringify(h) + ' = "' + env + '" }' };
+  }
+  var VS_HINT = 'Add to <code>.mcp.json</code> in the solution folder, or to <code>%USERPROFILE%\\.mcp.json</code> for every solution:';
+
   function stdioSnippets(c, key, installLinks) {
     function j(o) { return JSON.stringify(o, null, 2); }
     var q = JSON.stringify, srv;
@@ -616,7 +669,9 @@
     return [
       { id: 'claude-code', label: 'Claude Code', hint: 'Run in a terminal:', text: claudeCode, json: false },
       { id: 'claude-desktop', label: 'Claude Desktop', hint: 'Add to <code>claude_desktop_config.json</code>:', text: desktop, json: true },
+      { id: 'codex', label: 'Codex', hint: 'Run in a terminal:', text: 'codex mcp add ' + shellArg(key) + ' -- ' + c.line, json: false },
       { id: 'vscode', label: 'VS Code', hint: 'Add to <code>.vscode/mcp.json</code>:', text: vscode, json: true, install: vscodeLink && { label: 'Add to VS Code', href: vscodeLink, note: 'Opens VS Code to review and install.' } },
+      { id: 'visual-studio', label: 'Visual Studio', hint: VS_HINT, text: vscode, json: true },
       { id: 'cursor', label: 'Cursor', hint: 'Add to <code>~/.cursor/mcp.json</code>:', text: cursor, json: true, install: cursorLink && { label: 'Add to Cursor', href: cursorLink, note: 'Opens Cursor to review and install.' } },
       { id: 'goose', label: 'Goose', hint: 'Add to <code>~/.config/goose/config.yaml</code> (or run <code>goose configure</code> → Add Extension → Command-line Extension):', text: goose, json: false },
       { id: 'other', label: 'Other', hint: 'Any MCP client that supports the stdio transport:', text: 'Command:    ' + c.line + '\nTransport:  stdio', json: false }
@@ -638,10 +693,17 @@
     function j(o) { return JSON.stringify(o, null, 2); }
     var srv = {};
 
-    var claudeCode = 'claude mcp add --transport http ' + key + ' ' + url + (h ? ' \\\n  --header "' + h + ': ' + p + '"' : '');
+    var claudeCode = 'claude mcp add --transport http ' + shellArg(key) + ' ' + shellArg(url) + (h ? ' \\\n  --header "' + h + ': ' + p + '"' : '');
 
-    srv = {}; srv[key] = { type: 'http', url: url }; if (headers) srv[key].headers = headers;
-    var vscode = j({ servers: srv });
+    var prompted = h ? promptedAuth(key, h, p) : null, promptedHeaders = {};
+    if (h) promptedHeaders[h] = prompted.value;
+    srv = {}; srv[key] = { type: 'http', url: url }; if (h) srv[key].headers = promptedHeaders;
+    var vscode = j(h ? { inputs: prompted.inputs, servers: srv } : { servers: srv });
+
+    // Visual Studio reads headers from requestInit (docs.github.com, "Setting up the GitHub MCP Server").
+    srv = {}; srv[key] = { url: url }; if (headers) srv[key].requestInit = { headers: headers };
+    var visualStudio = j({ servers: srv });
+    var codex = codexSnippet(key, url, h, p);
 
     srv = {}; srv[key] = { url: url }; if (headers) srv[key].headers = headers;
     var cursor = j({ mcpServers: srv });
@@ -657,7 +719,7 @@
     // One-click installs. Formats from code.visualstudio.com/api/extension-guides/ai/mcp and cursor.com/docs/mcp/install-links.
     var vscodeLink = null, cursorLink = null;
     if (d.installLinks !== false) {
-      var vsCfg = { name: key, type: 'http', url: url }; if (headers) vsCfg.headers = headers;
+      var vsCfg = { name: key, type: 'http', url: url }; if (h) { vsCfg.headers = promptedHeaders; vsCfg.inputs = prompted.inputs; }
       vscodeLink = 'vscode:mcp/install?' + encodeURIComponent(JSON.stringify(vsCfg));
       var cuCfg = { url: url }; if (headers) cuCfg.headers = headers;
       cursorLink = cursorInstall(key, cuCfg);
@@ -667,7 +729,10 @@
     return { url: url, tabs: [
       { id: 'claude-code', label: 'Claude Code', hint: 'Run in a terminal:', text: claudeCode, json: false },
       { id: 'claude-desktop', label: 'Claude Desktop', hint: 'Settings → Connectors → Add custom connector with the URL above. Or add to <code>claude_desktop_config.json</code>:', text: desktop, json: true },
-      { id: 'vscode', label: 'VS Code', hint: 'Add to <code>.vscode/mcp.json</code>:', text: vscode, json: true, install: vscodeLink && { label: 'Add to VS Code', href: vscodeLink, note: 'Opens VS Code to review and install.' + tokenNote } },
+      { id: 'codex', label: 'Codex', hint: codex.hint, text: codex.text, json: false },
+      { id: 'vscode', label: 'VS Code', hint: 'Add to <code>.vscode/mcp.json</code>' + (h ? '. VS Code asks for the token when the server first starts, and keeps it out of the file' : '') + ':', text: vscode, json: true,
+        install: vscodeLink && { label: 'Add to VS Code', href: vscodeLink, note: 'Opens VS Code to review and install.' + (h ? ' It asks for the token when the server first starts.' : '') } },
+      { id: 'visual-studio', label: 'Visual Studio', hint: h ? 'Add to <code>%USERPROFILE%\\.mcp.json</code>. A <code>.mcp.json</code> in the solution folder works too, but don\u2019t commit it with a token:' : VS_HINT, text: visualStudio, json: true },
       { id: 'cursor', label: 'Cursor', hint: 'Add to <code>~/.cursor/mcp.json</code>:', text: cursor, json: true, install: cursorLink && { label: 'Add to Cursor', href: cursorLink, note: 'Opens Cursor to review and install.' + tokenNote } },
       { id: 'goose', label: 'Goose', hint: 'Add to <code>~/.config/goose/config.yaml</code> (or run <code>goose configure</code> → Add Extension → Remote Extension):', text: goose, json: false },
       { id: 'other', label: 'Other', hint: 'Any MCP client that supports the Streamable HTTP transport:', text: 'URL:        ' + url + '\nTransport:  Streamable HTTP' + (h ? '\nHeader:     ' + h + ': ' + p : ''), json: false }
@@ -736,6 +801,18 @@
   function hrefOf(id) { var i = id.indexOf('/'); return '#' + (i < 0 ? id : id.slice(0, i + 1) + encodeURIComponent(id.slice(i + 1))); }
   function idFromHash(hash) { var s = hash.slice(1); try { return decodeURIComponent(s); } catch (e) { return s; } }
 
+  // "Copy as Markdown": the primitive's own file, tools/{name}.md, as catalog.md has it. A static export has no files.
+  var MD_FOLDERS = { tool: 'tools', prompt: 'prompts', resource: 'resources', template: 'resource-templates' };
+  function markdownButton(entry) {
+    if (STATIC) return null;
+    var i = entry._id.indexOf('/'), url = MD_FOLDERS[entry._id.slice(0, i)] + '/' + entry._id.slice(i + 1).split('/').map(encodeURIComponent).join('/') + '.md';
+    return el('button', { class: 'btn md-copy', type: 'button', text: 'Copy as Markdown', title: 'For a model or an issue. Also at ' + url, onclick: function (e) {
+      copying(e.currentTarget, copyLater(function () {
+        return fetch(url, { credentials: 'same-origin' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
+      }));
+    } });
+  }
+
   // One primitive that fails to render (an unexpected schema) becomes an error row, not a blank page.
   function safeSection(build, entry, what) {
     try { return build(entry); }
@@ -755,7 +832,7 @@
     var left = el('div', { class: 'l' },
       el('h3', { class: 'op-name' }, t.name, el('a', { class: 'anchor', href: hrefOf(entry._id), 'aria-label': 'Link to ' + t.name, text: '#' })),
       title ? el('p', { class: 'op-title', text: title }) : null,
-      badgeRow(r.badges, [lockBadge(entry.authorization), issueBadge(entry), tokenBadge(t)]),
+      badgeRow(r.badges, [lockBadge(entry.authorization), issueBadge(entry), tokenBadge(t)], markdownButton(entry)),
       mdEl('div', '', t.description),
       el('h4', null, 'Parameters'),
       schemaView(t.inputSchema),
@@ -783,7 +860,7 @@
     var left = el('div', { class: 'l' },
       el('h3', { class: 'op-name' }, p.name, el('a', { class: 'anchor', href: hrefOf(entry._id), 'aria-label': 'Link to ' + p.name, text: '#' })),
       p.title ? el('p', { class: 'op-title', text: p.title }) : null,
-      el('div', { class: 'badges' }, lockBadge(entry.authorization), issueBadge(entry), el('span', { class: 'badge plain', text: 'Prompt' })),
+      el('div', { class: 'badges' }, lockBadge(entry.authorization), issueBadge(entry), el('span', { class: 'badge plain', text: 'Prompt' }), markdownButton(entry)),
       mdEl('div', '', p.description),
       el('h4', null, 'Arguments'),
       args.length ? el('div', { class: 'props' }, args.map(function (a) {
@@ -832,7 +909,7 @@
       el('h3', { class: 'op-name' }, res.name, el('a', { class: 'anchor', href: hrefOf(entry._id), 'aria-label': 'Link to ' + res.name, text: '#' })),
       res.title ? el('p', { class: 'op-title', text: res.title }) : null,
       el('div', { class: 'badges' }, lockBadge(entry.authorization), issueBadge(entry), el('span', { class: 'badge plain', text: templated ? 'Resource template' : 'Resource' }),
-        res.mimeType ? el('span', { class: 'badge plain', text: res.mimeType }) : null),
+        res.mimeType ? el('span', { class: 'badge plain', text: res.mimeType }) : null, markdownButton(entry)),
       el('div', { class: 'endpoint' }, el('span', { class: 'tag', text: 'URI' }), el('code', { text: addr })),
       mdEl('div', '', res.description),
       annotationRows(res).length ? el('dl', { class: 'facts' }, annotationRows(res).map(function (r) { return [el('dt', { text: r[0] }), el('dd', { text: r[1] })]; })) : null,
@@ -1309,6 +1386,7 @@
     // A tool call is what the model writes: its arguments, at the same ~4 characters per token.
     var argTokens = kind === 'tool' ? el('span', { class: 'ti-tokens', title: 'Estimated size of the arguments the model writes to call this tool, about 4 characters per token.' }) : null;
     var sendBtn = el('button', { type: 'button', class: 'ti-send ' + level, text: 'Send' });
+    var cancelBtn = el('button', { type: 'button', class: 'btn', text: 'Cancel', hidden: true, onclick: function () { if (tiInflight) tiInflight.abort(); } });
     var state = {
       opener: opener,
       build: function () {
@@ -1335,6 +1413,7 @@
         var ctl = new AbortController(), started = performance.now();
         tiInflight = ctl;
         sendBtn.disabled = true;
+        cancelBtn.hidden = false;
         response.replaceChildren(el('p', { class: 'ti-none ti-pending', text: 'Sending…' }));
         fetch(TRY.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body), credentials: TRY.cookies ? 'same-origin' : 'omit', cache: 'no-store', signal: ctl.signal })
           .then(function (r) { return r.text().then(function (text) { return [r, text]; }); })
@@ -1343,9 +1422,16 @@
             response.replaceChildren.apply(response, flat(responseView(kind === 'template' ? 'resource' : kind, x[0], x[1], performance.now() - started)));
           }, function (e) {
             if (tiInflight !== ctl) return;
-            response.replaceChildren(banner('danger', e && e.name === 'AbortError' ? 'Cancelled.' : 'The request didn’t complete: ' + (e && e.message ? e.message : e) + '. The server may be down, or a proxy refused it.'));
+            response.replaceChildren(banner('danger', e && e.name === 'AbortError' ? 'Cancelled.' + (level === 'ok' ? '' : ' The server may have made the change already.') : 'The request didn’t complete: ' + (e && e.message ? e.message : e) + '. The server may be down, or a proxy refused it.'));
           })
-          .then(function () { if (tiInflight === ctl) tiInflight = null; sendBtn.disabled = false; });
+          .then(function () {
+            if (tiInflight !== ctl) return; // sent again since: that request has the buttons
+            tiInflight = null;
+            var lost = document.activeElement === cancelBtn || document.activeElement === document.body || document.activeElement === tiDialog;
+            sendBtn.disabled = false;
+            cancelBtn.hidden = true;
+            if (lost && tiCurrent === state && tiDialog.open) sendBtn.focus(); // it dropped focus when it was disabled
+          });
       }
     };
     sendBtn.addEventListener('click', state.send);
@@ -1355,12 +1441,12 @@
       authSection(),
       el('div', { class: 'ti-form' }, form.nodes),
       error,
-      el('div', { class: 'ti-actions' }, sendBtn, el('span', { class: 'ti-keys', text: (/Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl') + '+Enter' }),
+      el('div', { class: 'ti-actions' }, sendBtn, cancelBtn, el('span', { class: 'ti-keys', text: (/Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl') + '+Enter' }),
         el('span', { class: 'ti-spacer' }),
         el('button', { type: 'button', class: 'btn', text: 'Copy as curl', onclick: function (e) {
-          var b = e.currentTarget, req;
+          var req;
           try { req = state.build(); } catch (err) { error.textContent = err.message; error.hidden = false; return; }
-          copyText(curlOf(req)).then(function (ok) { b.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(function () { b.textContent = 'Copy as curl'; }, 1400); });
+          copying(e.currentTarget, copyText(curlOf(req)));
         } })),
       SEND_NOTES[level] ? el('p', { class: 'ti-note ' + level, text: SEND_NOTES[level] }) : null,
       el('details', { class: 'ti-fold' }, el('summary', null, 'Request', argTokens), pre),
@@ -1601,6 +1687,8 @@
         'Context cost: all tools together are about ', el('b', { text: '~' + fmtTokens(tools.reduce(function (n, e) { return n + toolTokens(e.definition); }, 0)) + ' tokens' }),
         ' in every conversation that enables them.') : null,
       qualityPanel(cat),
+      Array.isArray(d.unlisted) && d.unlisted.length ? el('div', { class: 'callout unlisted' }, el('span', { class: 'lbl', text: 'May be incomplete' }),
+        el('p', { text: 'This server also lists ' + d.unlisted.join(', ') + ' while it runs, which this page can\u2019t show. Connect a client to see all of them.' })) : null,
       mdEl('div', '', d.description || server.description),
       d.description && cat.instructions ? el('div', { class: 'callout' }, el('span', { class: 'lbl', text: 'Instructions for the model' }), mdEl('div', '', cat.instructions)) : null,
       !d.description && !server.description ? mdEl('div', '', cat.instructions) : null,
