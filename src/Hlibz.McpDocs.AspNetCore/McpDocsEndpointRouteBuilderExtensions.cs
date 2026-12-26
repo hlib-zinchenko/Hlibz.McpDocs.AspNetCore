@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -7,6 +8,7 @@ using Hlibz.McpDocs.AspNetCore;
 
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -14,6 +16,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 namespace Microsoft.AspNetCore.Builder;
@@ -23,9 +26,12 @@ public static class McpDocsEndpointRouteBuilderExtensions
 {
     private static readonly string[] GetHead = [HttpMethods.Get, HttpMethods.Head];
 
-    // Exports are cached per catalog variant, origin and PathBase. The origin comes from the Host header, so the
-    // cache is capped rather than trusting it.
-    private const int MaxCachedExports = 256;
+    // Exports are cached per catalog variant, origin and path. The origin comes from the Host header, so the cache is
+    // capped rather than trusting it: by size, since one docs.html of a large server is about a megabyte.
+    private const long MaxCachedExportBytes = 16 * 1024 * 1024;
+
+    // What the SDK tells clients when McpServerOptions.ServerInfo isn't set, so the page names the server as they see it.
+    private static readonly AssemblyName DefaultServer = (Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly()).GetName();
 
     /// <summary>
     /// Maps a docs page for the MCP server registered in DI:
@@ -40,10 +46,11 @@ public static class McpDocsEndpointRouteBuilderExtensions
 
         McpDocsAssets assets = McpDocsAssets.Load(docs);
         ConcurrentDictionary<string, McpDocsCatalog> catalogs = new ConcurrentDictionary<string, McpDocsCatalog>(); // keyed by PathBase
-        ConcurrentDictionary<string, McpDocsAsset> exports = new ConcurrentDictionary<string, McpDocsAsset>(StringComparer.Ordinal);
+        MemoryCache exports = new MemoryCache(new MemoryCacheOptions { SizeLimit = MaxCachedExportBytes });
 
+        // The pattern as given. Inside another route group the page's real path is longer: PagePath finds it once the
+        // app has started, and requests use their own path.
         string basePath = "/" + pattern.Trim('/');
-        string docsPrefix = basePath == "/" ? "" : basePath; // so "{PathBase}{docsPrefix}/" never doubles the slash
 
         // Set once the app has started, if the setup is wrong. The app is stopped then; until it is, every docs
         // request fails with the same message instead of serving wrong connect snippets.
@@ -56,15 +63,27 @@ public static class McpDocsEndpointRouteBuilderExtensions
             }
         }
 
-        McpDocsCatalog GetCatalog(HttpContext ctx) => catalogs.GetOrAdd(ctx.Request.PathBase.Value ?? "", pb =>
+        McpDocsCatalog GetCatalog(HttpContext ctx)
         {
+            string pb = ctx.Request.PathBase.Value ?? "";
+            // Rebuilt when tools, prompts or resources were added or removed since: the SDK lists those right away.
+            if (catalogs.TryGetValue(pb, out McpDocsCatalog? cached) && cached.IsCurrent())
+            {
+                return cached;
+            }
+
             McpServerOptions server = ctx.RequestServices.GetRequiredService<IOptions<McpServerOptions>>().Value;
             string found = McpDocsEndpointDiscovery.Resolve(ctx.RequestServices, docs, basePath).Endpoint;
             string endpoint = found.StartsWith('/') ? pb + found : found;
-            return new McpDocsCatalog(server, docs, endpoint, pb, McpDocsTryItOptions.Unavailable(ctx.RequestServices));
-        });
+            Implementation info = server.ServerInfo
+                ?? new Implementation { Name = DefaultServer.Name ?? "mcp-server", Version = DefaultServer.Version?.ToString() ?? "1.0.0" };
+            McpDocsCatalog catalog = new McpDocsCatalog(server, docs, endpoint, pb, McpDocsTryItOptions.Unavailable(ctx.RequestServices), info);
+            catalogs[pb] = catalog;
+            return catalog;
+        }
 
-        RouteGroupBuilder group = endpoints.MapGroup(pattern);
+        PageMarker marker = new PageMarker();
+        RouteGroupBuilder group = endpoints.MapGroup(pattern).WithMetadata(marker);
 
         // Endpoints are only complete once the app has built its pipeline, so check when it starts.
         IServiceProvider services = endpoints.ServiceProvider;
@@ -72,7 +91,7 @@ public static class McpDocsEndpointRouteBuilderExtensions
         lifetime.ApplicationStarted.Register(() =>
         {
             ILogger log = services.GetRequiredService<ILoggerFactory>().CreateLogger("Hlibz.McpDocs.AspNetCore");
-            McpDocsEndpointDiscovery.Result check = McpDocsEndpointDiscovery.Resolve(services, docs, basePath);
+            McpDocsEndpointDiscovery.Result check = McpDocsEndpointDiscovery.Resolve(services, docs, PagePath(services, marker) ?? basePath);
             foreach (string w in check.Warnings)
             {
                 log.LogWarning("{Message}", w);
@@ -109,7 +128,8 @@ public static class McpDocsEndpointRouteBuilderExtensions
                 return Page(ctx, docs, assets);
             }
 
-            ctx.Response.Redirect(ctx.Request.PathBase + docsPrefix + "/" + ctx.Request.QueryString);
+            // The request's own path, not the pattern: that one lacks an outer group's prefix and has no route values.
+            ctx.Response.Redirect(ctx.Request.PathBase.Add(ctx.Request.Path).ToUriComponent() + "/" + ctx.Request.QueryString);
             return Task.CompletedTask;
         }).ExcludeFromDescription(); // routing ignores the trailing slash, so this one route serves both forms
 
@@ -122,7 +142,7 @@ public static class McpDocsEndpointRouteBuilderExtensions
         }).ExcludeFromDescription();
 
         // Exports derived from the catalog, so they list exactly what this viewer's catalog.json does. Rendered
-        // once per catalog variant, origin and PathBase; a repeat request is a lookup.
+        // once per catalog variant, origin and path; a repeat request is a lookup while the cache has room.
         async Task Export(HttpContext ctx, string file, string contentType, Func<McpDocsExports.Source, string> render, string? attachment = null)
         {
             ThrowIfMisconfigured();
@@ -130,15 +150,15 @@ public static class McpDocsEndpointRouteBuilderExtensions
             HttpRequest req = ctx.Request;
             string origin = $"{req.Scheme}://{req.Host}";
             string pathBase = req.PathBase.Value ?? "";
-            string key = string.Join('\n', file, result.ETag, origin, pathBase);
-            if (!exports.TryGetValue(key, out McpDocsAsset? export))
+            string self = req.Path.ToUriComponent().TrimEnd('/');
+            string docsPath = self[..self.LastIndexOf('/')]; // where this file and its siblings are served; "" at the root
+            string key = string.Join('\n', file, result.ETag, origin, pathBase, docsPath);
+            if (!exports.TryGetValue(key, out McpDocsAsset? export) || export is null)
             {
-                byte[] body = Encoding.UTF8.GetBytes(render(new McpDocsExports.Source(JsonNode.Parse(result.Json)!, result.ETag, origin, pathBase, basePath)));
+                byte[] body = Encoding.UTF8.GetBytes(render(new McpDocsExports.Source(JsonNode.Parse(result.Json)!, result.ETag, origin, pathBase, docsPath)));
                 export = new McpDocsAsset(body, contentType, McpDocsCatalog.ETagOf(body), "");
-                if (exports.Count < MaxCachedExports)
-                {
-                    exports.TryAdd(key, export);
-                }
+                // Past the limit the cache drops its least recently used entries instead of growing.
+                exports.Set(key, export, new MemoryCacheEntryOptions { Size = body.Length + (key.Length * sizeof(char)) });
             }
             if (attachment is not null)
             {
@@ -168,7 +188,7 @@ public static class McpDocsEndpointRouteBuilderExtensions
             group.MapMethods("/docs.html", GetHead, ctx =>
             {
                 McpServerOptions server = ctx.RequestServices.GetRequiredService<IOptions<McpServerOptions>>().Value;
-                string key = docs.ServerKey ?? McpDocsCatalog.Slug(server.ServerInfo?.Name ?? "mcp-server");
+                string key = docs.ServerKey ?? McpDocsCatalog.Slug(server.ServerInfo?.Name ?? DefaultServer.Name ?? "mcp-server");
                 // ?theme=light|dark|system: the viewer's mode on the page, so the file opens the way they saw it.
                 McpDocsColorMode mode = (string?)ctx.Request.Query["theme"] switch
                 {
@@ -196,9 +216,20 @@ public static class McpDocsEndpointRouteBuilderExtensions
         return group;
     }
 
+    /// <summary>On every endpoint of one <c>MapMcpDocs</c> call, to find them among the app's routes.</summary>
+    private sealed class PageMarker;
+
+    /// <summary>The page's full route, with the prefixes of any groups it is mapped in: the shortest of its endpoints.</summary>
+    private static string? PagePath(IServiceProvider services, PageMarker marker) =>
+        services.GetServices<EndpointDataSource>().SelectMany(d => d.Endpoints).OfType<RouteEndpoint>()
+            .Where(e => e.Metadata.Contains(marker))
+            .Select(e => "/" + (e.RoutePattern.RawText ?? "").Trim('/'))
+            .MinBy(p => p.Length);
+
     private static Task Page(HttpContext ctx, McpDocsOptions docs, McpDocsAssets assets)
     {
-        string title = WebUtility.HtmlEncode(docs.Title ?? ctx.RequestServices.GetService<IOptions<McpServerOptions>>()?.Value.ServerInfo?.Title ?? "MCP server");
+        Implementation? info = ctx.RequestServices.GetService<IOptions<McpServerOptions>>()?.Value.ServerInfo;
+        string title = WebUtility.HtmlEncode(docs.Title ?? info?.Title ?? info?.Name ?? DefaultServer.Name ?? "MCP server");
         string html = assets.PageTemplate
             .Replace("{{title}}", title)
             .Replace("{{download}}", docs.HtmlExport ? " data-download=\"docs.html\"" : "")

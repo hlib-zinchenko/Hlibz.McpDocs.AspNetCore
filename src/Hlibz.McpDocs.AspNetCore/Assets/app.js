@@ -37,23 +37,79 @@
   }
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
-  // Small, safe Markdown subset: paragraphs, "- " lists, **bold**, *italic*, `code`, [text](https://…)
+  // Small, safe Markdown subset. Inline: **bold**, *italic*, `code`, [text](https://…)
   function inline(s) {
     var codes = [];
     s = esc(s).replace(/`([^`]+)`/g, function (_, c) { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
          .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" rel="noopener noreferrer" target="_blank">$1</a>');
+         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\u0001]+)\)/g, '<a href="$2" rel="noopener noreferrer" target="_blank">$1</a>');
     return s.replace(/\u0000(\d+)\u0000/g, function (_, i) { return '<code>' + codes[+i] + '</code>'; });
   }
+  // Blocks: paragraphs (a line break is a space, as in Markdown; two spaces or a backslash before it keep it),
+  // headings, fenced code, bullet and numbered lists with wrapped lines and nesting. Everything ends up in inline() or
+  // esc(), which escape first.
+  var MD_ITEM = /^( *)([-*+]|\d{1,9}[.)]) +(\S.*)$/, MD_HEADING = /^ {0,3}#{1,6} +(.*?)(?: +#+)? *$/, MD_FENCE = /^( *)(`{3,}|~{3,})[^`]*$/;
   function md(text) {
     if (!text) return '';
-    return String(text).replace(/\r\n/g, '\n').split(/\n{2,}/).map(function (block) {
-      var lines = block.split('\n');
-      if (lines.every(function (l) { return /^\s*[-*] /.test(l); }))
-        return '<ul>' + lines.map(function (l) { return '<li>' + inline(l.replace(/^\s*[-*] /, '')) + '</li>'; }).join('') + '</ul>';
-      return '<p>' + lines.map(inline).join('<br>') + '</p>';
-    }).join('');
+    return mdBlocks(String(text).replace(/[\u0000\u0001]/g, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'), 0);
+  }
+  function mdBlocks(lines, depth) {
+    var out = '', para = [], i = 0, m;
+    function flush() {
+      if (para.length) out += '<p>' + inline(para.join('').trim()).replace(/\u0001/g, '<br>') + '</p>';
+      para = [];
+    }
+    while (i < lines.length) {
+      var line = lines[i];
+      if (!line.trim()) { flush(); i++; continue; }
+      if ((m = MD_FENCE.exec(line))) {
+        flush();
+        var code = [], indent = new RegExp('^ {0,' + m[1].length + '}'), end = new RegExp('^ *' + m[2].charAt(0) + '{' + m[2].length + ',} *$');
+        for (i++; i < lines.length && !end.test(lines[i]); i++) code.push(lines[i].replace(indent, ''));
+        i++;
+        out += '<pre><code>' + esc(code.join('\n')) + '</code></pre>';
+        continue;
+      }
+      if ((m = MD_HEADING.exec(line))) { flush(); out += '<p class="md-h">' + inline(m[1]) + '</p>'; i++; continue; }
+      // A number in the middle of a paragraph starts a list only when it is 1: "… in\n2024. Then …" is a sentence.
+      if (depth < 8 && (m = MD_ITEM.exec(line)) && (!para.length || !/^\d/.test(m[2]) || parseInt(m[2], 10) === 1)) {
+        flush();
+        var list = mdList(lines, i, m, depth);
+        out += list.html; i = list.next;
+        continue;
+      }
+      para.push(line.trim().replace(/\\$/, '') + (/( {2,}|\\)$/.test(line) ? '\u0001' : ' '));
+      i++;
+    }
+    flush();
+    return out;
+  }
+  function mdList(lines, i, first, depth) {
+    var base = first[1].length, ordered = /^\d/.test(first[2]), items = [], item = null, offset = 0, m;
+    for (; i < lines.length; i++) {
+      var line = lines[i], indent = /^ */.exec(line)[0].length;
+      if (!line.trim()) {
+        // A blank line ends the list unless what follows still belongs to it.
+        var next = i + 1;
+        while (next < lines.length && !lines[next].trim()) next++;
+        var n = next < lines.length ? MD_ITEM.exec(lines[next]) : null;
+        if (next < lines.length && (/^ */.exec(lines[next])[0].length > base + 1 || (n && /^\d/.test(n[2]) === ordered && n[1].length >= base))) { item.push(''); continue; }
+        break;
+      }
+      m = MD_ITEM.exec(line);
+      if (m && indent <= base + 1) {
+        if (/^\d/.test(m[2]) !== ordered || indent < base) break;
+        offset = line.length - m[3].length;
+        items.push(item = [m[3]]);
+      } else if (indent > base + 1) item.push(line.slice(Math.min(indent, m ? base + 2 : offset)));
+      else if (!item[item.length - 1].trim() || MD_HEADING.test(line) || MD_FENCE.test(line)) break;
+      else item.push(line); // a wrapped line that wasn't indented
+    }
+    var start = ordered ? parseInt(first[2], 10) : 1, tag = ordered ? 'ol' : 'ul';
+    return { next: i, html: '<' + tag + (start !== 1 ? ' start="' + start + '"' : '') + '>' + items.map(function (x) {
+      return '<li>' + mdBlocks(x, depth + 1).replace(/^<p>([\s\S]*?)<\/p>/, '$1') + '</li>'; // no paragraph around an item's first text
+    }).join('') + '</' + tag + '>' };
   }
   function mdEl(tag, cls, text) { return text ? el(tag, { class: cls ? cls + ' md' : 'md', html: md(text) }) : null; }
 
@@ -314,13 +370,22 @@
     return out;
   }
 
+  // Values that not: { enum: […] } or not: { const: … } rules out, and the enum without them.
+  function forbidden(s) {
+    var n = s.not;
+    return !n || typeof n !== 'object' ? [] : Array.isArray(n.enum) ? n.enum : n.const !== undefined ? [n.const] : [];
+  }
+  function allows(s, v) { v = JSON.stringify(v); return !forbidden(s).some(function (x) { return JSON.stringify(x) === v; }); }
+  function enumValues(s) { return s.enum.filter(function (x) { return x !== null && allows(s, x); }); }
+
   function constraintChips(s) {
     var chips = [];
     function chip(label, val) { chips.push(el('span', { class: 'chip' }, label ? label + ' ' : '', el('code', { text: typeof val === 'string' ? val : JSON.stringify(val) }))); }
     if (Array.isArray(s.enum)) {
-      var vals = s.enum.filter(function (x) { return x !== null; });
+      var vals = enumValues(s);
       chips.push(el('span', { class: 'chip' }, 'one of ', vals.map(function (v, i) { return [i ? ', ' : '', el('code', { text: JSON.stringify(v) })]; })));
     }
+    else forbidden(s).forEach(function (v) { chip('not', v); });
     if (s.const !== undefined) chip('=', s.const);
     if (s.default !== undefined) chip('default', s.default);
     if (s.minimum !== undefined) chip('≥', s.minimum);
@@ -365,7 +430,9 @@
       } else if (depth < 8) {
         var kids = el('div', { class: 'kids' }, schemaBody(child, rootSchema, path.concat([t[1]]), depth + 1, t[1]));
         var n = Object.keys(child.properties || {}).length;
-        var toggle = el('button', { class: 'toggle', type: 'button', onclick: function () { row.classList.toggle('collapsed'); } },
+        var toggle = el('button', { class: 'toggle', type: 'button', 'aria-expanded': String(depth < 2), onclick: function () {
+          toggle.setAttribute('aria-expanded', String(!row.classList.toggle('collapsed')));
+        } },
           n ? n + (n === 1 ? ' field' : ' fields') : 'variants');
         row.appendChild(toggle);
         row.appendChild(kids);
@@ -406,8 +473,11 @@
       el('p', { class: 'none', html: 'Not an object: clients on protocol <code>2025-11-25</code> or older receive it wrapped as <code>{ "result": … }</code>.' })];
   }
 
-  // Example value from a schema — used for the request/response samples.
-  function example(raw, rootSchema, depth, seen) {
+  // Example value from a schema — used for the request/response samples. sparse: only what a caller must send
+  // (required fields), plus defaults and constants: .NET doesn't list a polymorphic type's discriminator, a const, as
+  // required, and the call fails without it. A made-up value for an optional argument is a filter nobody
+  // asked for, or one of two that exclude each other.
+  function example(raw, rootSchema, depth, seen, sparse) {
     depth = depth || 0; seen = seen || [];
     var one = raw && typeof raw === 'object' ? single(raw, rootSchema) : raw;
     var key = one && typeof one.$ref === 'string' ? one.$ref : null; // by pointer: names repeat across fields
@@ -417,9 +487,9 @@
     if (Array.isArray(s.examples) && s.examples.length) return s.examples[0];
     if (s.example !== undefined) return s.example;
     if (s.const !== undefined) return s.const;
-    if (s.default !== undefined && s.default !== null) return s.default;
-    if (Array.isArray(s.enum) && s.enum.length) return s.enum.filter(function (x) { return x !== null; })[0];
-    var v = variants(s); if (v) return example(v[0], rootSchema, depth + 1, seen);
+    if (hasDefault(s)) return s.default;
+    if (Array.isArray(s.enum) && enumValues(s).length) return enumValues(s)[0];
+    var v = variants(s); if (v) return example(v[0], rootSchema, depth + 1, seen, sparse);
     var t = nonNull(s)[0] || (s.properties ? 'object' : null);
     switch (t) {
       case 'string':
@@ -436,17 +506,30 @@
       case 'integer': return s.minimum !== undefined ? s.minimum : 0;
       case 'number': return s.minimum !== undefined ? s.minimum : 0;
       case 'boolean': return false;
-      case 'array': { if (depth > 5) return []; var item = example(s.items || {}, rootSchema, depth + 1, seen); return item === undefined ? [] : [item]; }
+      case 'array': { if (depth > 5) return []; var item = example(s.items || {}, rootSchema, depth + 1, seen, sparse); return item == null ? [] : [item]; }
       case 'object': {
-        var o = {};
+        var o = {}, required = s.required || [];
         if (depth > 5) return o;
-        Object.keys(s.properties || {}).forEach(function (k) { var v = example(s.properties[k], rootSchema, depth + 1, seen); if (v !== undefined) o[k] = v; });
-        if (!s.properties && s.additionalProperties && typeof s.additionalProperties === 'object') o.key = example(s.additionalProperties, rootSchema, depth + 1, seen);
+        Object.keys(s.properties || {}).forEach(function (k) {
+          var p = s.properties[k];
+          if (sparse && required.indexOf(k) < 0) {
+            var d = resolve(single(p, rootSchema), rootSchema);
+            if (d.const !== undefined) o[k] = d.const;
+            else if (hasDefault(d)) o[k] = d.default;
+            return;
+          }
+          var v = example(p, rootSchema, depth + 1, seen, sparse);
+          if (v !== undefined) o[k] = v;
+        });
+        if (!sparse && !s.properties && s.additionalProperties && typeof s.additionalProperties === 'object') o.key = example(s.additionalProperties, rootSchema, depth + 1, seen);
         return o;
       }
     }
     return null;
   }
+
+  function hasDefault(s) { return s.default !== undefined && s.default !== null && allows(s, s.default); }
+  function exampleArguments(schema) { return example(schema || {}, schema || {}, 0, ['#'], true) || {}; }
 
   // ---------------------------------------------------------------- annotations
   // Spec defaults: readOnly=false, destructive=true, idempotent=false, openWorld=true.
@@ -680,8 +763,7 @@
       errorsBlock(entry.errors),
       metaBlock(t, SHOW_META));
 
-    var args = example(t.inputSchema || {}, t.inputSchema || {}, 0, ['#']);
-    var right = el('div', { class: 'r' }, panelBlock('Request', rpc('tools/call', { name: t.name, arguments: args || {} }), tryButton(entry, 'tool')));
+    var right = el('div', { class: 'r' }, panelBlock('Request', rpc('tools/call', { name: t.name, arguments: exampleArguments(t.inputSchema) }), tryButton(entry, 'tool')));
     if (t.outputSchema) {
       var out = example(t.outputSchema, t.outputSchema, 0, ['#']);
       append(right, panelBlock('Response', { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out } }));
@@ -711,7 +793,7 @@
           mdEl('div', 'prop-desc', a.description));
       })) : el('p', { class: 'none', text: 'No arguments.' }),
       metaBlock(p, SHOW_META));
-    var ex = {}; args.forEach(function (a) { ex[a.name] = 'string'; });
+    var ex = {}; args.forEach(function (a) { if (a.required) ex[a.name] = 'string'; });
     var right = el('div', { class: 'r' }, panelBlock('Request', rpc('prompts/get', { name: p.name, arguments: ex }), tryButton(entry, 'prompt')));
     return el('section', { class: 'row', id: entry._id, 'data-nav': entry._id }, left, right);
   }
@@ -1137,12 +1219,14 @@
   // request() gives { method, params, name, headers } or throws an Error naming what to fix.
   function toolForm(def, draft) {
     var schema = def.inputSchema || {};
-    var initial = JSON.stringify(example(schema, schema, 0, ['#']) || {}, null, 2);
+    var given = exampleArguments(schema), initial = JSON.stringify(given, null, 2);
+    var optional = paramNames(schema).filter(function (k) { return given[k] === undefined; });
     var area = el('textarea', { class: 'ti-input ti-json', spellcheck: 'false', rows: Math.min(18, Math.max(4, initial.split('\n').length + 1)), 'aria-label': 'Arguments (JSON)' });
     area.value = draft ? draft.args : initial;
     var reset = el('button', { type: 'button', class: 'btn', text: 'Reset', onclick: function () { area.value = initial; area.dispatchEvent(new Event('input')); } });
     return {
-      nodes: [el('div', { class: 'ti-label' }, el('span', { text: 'Arguments' }), el('small', { text: 'JSON' }), reset), area],
+      nodes: [el('div', { class: 'ti-label' }, el('span', { text: 'Arguments' }), el('small', { text: 'JSON' }), reset), area,
+        optional.length ? el('p', { class: 'ti-hint ti-optional', text: 'Optional, left out: ' + optional.join(', ') + '.' }) : null],
       focus: area,
       draft: function () { return { args: area.value }; },
       request: function () {
@@ -1390,6 +1474,7 @@
         el('span', { class: 'nm', text: name, title: name }),
         auth ? el('span', { class: 'lock', title: 'Restricted: ' + authLabel(auth), html: ICON_LOCK }) : null,
         kind ? el('span', { class: 'kind', text: kind }) : null);
+      a._name = searchKey(name);
       navItems.push(a);
       return a;
     }
@@ -1414,13 +1499,26 @@
 
     var search = el('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search tools, prompts and resources', autocomplete: 'off' });
     search.addEventListener('input', function () {
-      var q = search.value.trim().toLowerCase(), any = false;
-      navItems.forEach(function (a) { var hit = !q || a.dataset.search.indexOf(q) >= 0; a.hidden = !hit; any = any || hit; });
+      // Every word has to be there, in any order: "create order" finds create_order.
+      var words = search.value.toLowerCase().split(/\s+/).filter(Boolean), any = false;
+      navItems.forEach(function (a) {
+        var hit = words.every(function (w) { return a.dataset.search.indexOf(w) >= 0; });
+        a.hidden = !hit; any = any || hit;
+      });
       nav.querySelectorAll('[data-group]').forEach(function (g) { g.hidden = !g.querySelector('.nav-item:not([hidden])'); });
       nav.querySelectorAll('[data-section]').forEach(function (s) { s.hidden = !s.querySelector('.nav-item:not([hidden])'); });
       empty.hidden = any;
     });
     function visibleItems() { return navItems.filter(function (a) { return !a.hidden; }); }
+    // Where Enter goes: the match whose name is what was typed, else starts with it, else has it, else the first.
+    function bestMatch() {
+      var q = searchKey(search.value), best = null, bestRank = 9;
+      visibleItems().forEach(function (a) {
+        var at = a._name.indexOf(q), rank = a._name === q ? 0 : at === 0 ? 1 : at > 0 ? 2 : 3;
+        if (rank < bestRank) { best = a; bestRank = rank; }
+      });
+      return best;
+    }
     nav.addEventListener('keydown', function (e) {
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].indexOf(e.key) < 0) return;
       var items = visibleItems(), i = items.indexOf(document.activeElement);
@@ -1433,7 +1531,7 @@
     search.addEventListener('keydown', function (e) {
       if (e.key === 'ArrowDown') { var f = visibleItems()[0]; if (f) { e.preventDefault(); f.focus(); } }
       if (e.key === 'Escape') { search.value = ''; search.dispatchEvent(new Event('input')); search.blur(); }
-      if (e.key === 'Enter') { var first = navItems.filter(function (a) { return !a.hidden; })[0]; if (first) { first.click(); search.blur(); } }
+      if (e.key === 'Enter') { var best = bestMatch(); if (best) { best.click(); search.blur(); } }
     });
     document.addEventListener('keydown', function (e) {
       if (e.key === '/' && document.activeElement !== search && !/input|textarea/i.test(document.activeElement.tagName)) { e.preventDefault(); search.focus(); }
@@ -1561,6 +1659,9 @@
       if (target) target.scrollIntoView();
     }
   }
+
+  // Names compared the way people type them: "Create Order" is create_order.
+  function searchKey(s) { return String(s).toLowerCase().replace(/[\s_.\/-]+/g, ' ').trim(); }
 
   function paramNames(schema) {
     return schema && schema.properties && typeof schema.properties === 'object' ? Object.keys(schema.properties) : [];

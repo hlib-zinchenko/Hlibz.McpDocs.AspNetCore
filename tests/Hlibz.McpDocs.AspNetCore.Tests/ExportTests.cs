@@ -163,7 +163,53 @@ public class ExportTests
         JsonNode remote = json["remotes"]![0]!;
         Assert.Equal("streamable-http", (string?)remote["type"]);
         Assert.Equal("http://localhost/mcp", (string?)remote["url"]);
-        Assert.Equal("Authorization", (string?)remote["headers"]![0]!["name"]);
+        JsonNode header = remote["headers"]![0]!;
+        Assert.Equal("Authorization", (string?)header["name"]);
+        // A "value" would be sent as it is, without asking the user for a token.
+        Assert.Null(header["value"]);
+        Assert.Equal("Bearer <token>", (string?)header["placeholder"]);
+        Assert.True((bool?)header["isRequired"]);
+    }
+
+    [Theory]
+    [InlineData("Short and **bold**, see [docs](https://example.com).", "Short and bold, see docs.")]
+    [InlineData("Orders for `acme`.\n\nSecond paragraph.", "Orders for acme. Second paragraph.")]
+    [InlineData("Look up, create and cancel orders from any client. Read-only tools are safe for everyone; the destructive ones need a scope.",
+        "Look up, create and cancel orders from any client.")]
+    [InlineData("One sentence that simply goes on, and on, and on, without a stop anywhere near the place where the registry cuts it",
+        "One sentence that simply goes on, and on, and on, without a stop anywhere near the place where the…")]
+    public void The_registry_description_is_plain_text_within_its_limit(string markdown, string expected)
+    {
+        string text = McpDocsExports.RegistryDescription(markdown);
+        Assert.Equal(expected, text);
+        Assert.True(text.Length <= 100);
+    }
+
+    [McpServerToolType]
+    public sealed class SignedInTools
+    {
+        [McpServerTool(Name = "whoami", Destructive = false, OpenWorld = false), Description("Who is calling.")]
+        [Microsoft.AspNetCore.Authorization.Authorize]
+        public string WhoAmI() => "you";
+    }
+
+    [Fact]
+    public async Task Markdown_says_a_plain_Authorize_needs_a_signed_in_user()
+    {
+        await using TestApp app = await TestApp.StartAsync(server: s => s.WithTools<SignedInTools>());
+        string md = await app.Client().GetStringAsync("/mcp-docs/catalog.md", TestContext.Current.CancellationToken);
+        string whoami = md[md.IndexOf("### whoami", StringComparison.Ordinal)..];
+        Assert.Contains("Annotations: modifies data\n\nRequires: a signed-in user\n", whoami);
+    }
+
+    [Fact]
+    public async Task Markdown_leaves_out_enum_values_the_schema_forbids()
+    {
+        McpServerTool tool = McpServerTool.Create((string mode) => mode, new() { Name = "ship" });
+        tool.ProtocolTool.InputSchema = System.Text.Json.JsonDocument.Parse(
+            """{ "type": "object", "properties": { "mode": { "enum": ["None", "Fast"], "not": { "const": "None" } } } }""").RootElement.Clone();
+        await using TestApp app = await TestApp.StartAsync(server: s => s.WithTools([tool]));
+        Assert.Contains("| `mode` | enum(\"Fast\") |", await app.Client().GetStringAsync("/mcp-docs/catalog.md", TestContext.Current.CancellationToken));
     }
 
     [Theory]

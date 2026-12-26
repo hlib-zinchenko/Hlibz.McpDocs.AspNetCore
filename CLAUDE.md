@@ -20,7 +20,7 @@ Development section maps each source file to what it does; keep that map in step
 - `[Authorize]` filtering and endpoint discovery mirror ModelContextProtocol.AspNetCore internals,
   so the library depends on the range `[2.4.0,3.0.0)` (`VersionOverride` in its csproj). The tests
   and the sample run the central version in `Directory.Packages.props`; `sdk-latest.yml` runs the
-  tests weekly against the newest stable 2.x. Lifting the 3.0 cap is a manual decision.
+  tests weekly against the newest stable 2.x and against the range's minimum. Lifting the 3.0 cap is a manual decision.
 - A tool's errors are `_meta["hlibz/errors"]` (`McpDocsToolErrors`: `[{ code, description?, guidance? }]`, written
   by the server, malformed entries skipped): the catalog lists them as the tool entry's `errors` whatever
   `ShowMeta` says, and keeps them in `McpDocsSnapshot` (contract); the page shows an Errors block and leaves the
