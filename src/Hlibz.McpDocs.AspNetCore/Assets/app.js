@@ -1688,7 +1688,7 @@
         ' in every conversation that enables them.') : null,
       qualityPanel(cat),
       Array.isArray(d.unlisted) && d.unlisted.length ? el('div', { class: 'callout unlisted' }, el('span', { class: 'lbl', text: 'May be incomplete' }),
-        el('p', { text: 'This server also lists ' + d.unlisted.join(', ') + ' while it runs, which this page can\u2019t show. Connect a client to see all of them.' })) : null,
+        el('div', { text: 'This server also lists ' + d.unlisted.join(', ') + ' while it runs, which this page can\u2019t show. Connect a client to see all of them.' })) : null,
       mdEl('div', '', d.description || server.description),
       d.description && cat.instructions ? el('div', { class: 'callout' }, el('span', { class: 'lbl', text: 'Instructions for the model' }), mdEl('div', '', cat.instructions)) : null,
       !d.description && !server.description ? mdEl('div', '', cat.instructions) : null,
