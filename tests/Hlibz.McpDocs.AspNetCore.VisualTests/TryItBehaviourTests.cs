@@ -98,12 +98,16 @@ public class TryItBehaviourTests : IAsyncLifetime
         [McpServerTool(Name = "rename", Destructive = false), Description("Renames.")]
         public string Rename([Description("New name")] string name) => name;
 
-        /// <summary>Whether the last <c>slow_rename</c> call was told that its caller is gone.</summary>
+        /// <summary>Set once a <c>slow_rename</c> call is running.</summary>
+        public static readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Set once a running <c>slow_rename</c> call was told that its caller is gone.</summary>
         public static readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         [McpServerTool(Name = "slow_rename", Destructive = false), Description("Never finishes on its own.")]
         public async Task<string> SlowRename(CancellationToken cancellationToken)
         {
+            Started.TrySetResult();
             try
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken);
@@ -374,13 +378,15 @@ public class TryItBehaviourTests : IAsyncLifetime
         await send.ClickAsync();
         await Assertions.Expect(cancel).ToBeVisibleAsync();
         await Assertions.Expect(send).ToBeDisabledAsync();
+        // The button is there before the request is: cancelled too early, the call never reaches the tool.
+        await TryTools.Started.Task.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
         await cancel.ClickAsync();
 
         await Assertions.Expect(page.Locator("dialog.ti .ti-banner")).ToHaveTextAsync("Cancelled. The server may have made the change already.");
         await Assertions.Expect(cancel).ToBeHiddenAsync();
         await Assertions.Expect(send).ToBeEnabledAsync();
         await Assertions.Expect(send).ToBeFocusedAsync(); // not lost with the button that went away
-        await TryTools.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken); // the server knows too
+        await TryTools.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken); // the server knows too
 
         await send.ClickAsync();
         await Assertions.Expect(cancel).ToBeVisibleAsync();
